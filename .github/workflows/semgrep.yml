@@ -1,0 +1,65 @@
+name: Semgrep
+
+# CodeQL 的 java-kotlin 腿因 Kotlin 2.5.0 超出提取器版本上限而暂停（见 codeql.yml），
+# 这里用 Semgrep 补上 Kotlin/Java 的静态扫描：它不需要编译，不依赖编译器版本。
+# 结果同样以 SARIF 进 Security 标签页，category 与 CodeQL 分开，两条流水互不覆盖。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "43 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: semgrep-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    name: Scan (semgrep)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Semgrep
+        # 钉版本：规则集会随 semgrep 升级变化，浮动版本会让告警在无代码改动时漂移。
+        run: python3 -m pip install --disable-pip-version-check --quiet semgrep==1.189.0
+
+      - name: Scan
+        shell: bash
+        run: |
+          set -uo pipefail
+          # 只留 ERROR/WARNING：社区规则里 INFO 级多数是风格建议，会把首次基线淹掉。
+          semgrep scan \
+            --config p/kotlin \
+            --config p/java \
+            --config p/secrets \
+            --severity ERROR --severity WARNING \
+            --sarif --output semgrep.sarif \
+            --metrics=off --disable-version-check \
+            --exclude build --exclude .gradle --exclude '**/build/**' \
+            . || true
+          python3 - <<'PY'
+          import json
+          try:
+              d = json.load(open("semgrep.sarif"))
+          except FileNotFoundError:
+              print("::warning::semgrep 未生成 SARIF")
+              raise SystemExit(0)
+          n = sum(len(r.get("results", [])) for r in d.get("runs", []))
+          print(f"semgrep findings: {n}")
+          PY
+
+      - name: Upload SARIF
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
