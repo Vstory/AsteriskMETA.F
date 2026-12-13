@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       # 审计用：留空扫触发 ref 自身；传其他分支/commit 可审该份代码（如上游 upstream-mirror）。
-      ref:
+      scan_ref:
         description: '要扫描的 ref，留空表示当前分支'
         required: false
         type: string
@@ -35,7 +35,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ inputs.scan_ref || github.ref }}
 
       - name: Install Semgrep
         # 钉版本：规则集会随 semgrep 升级变化，浮动版本会让告警在无代码改动时漂移。

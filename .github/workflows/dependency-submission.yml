@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       # 审计用：留空提交当前分支；传其他 ref 可提交该份代码的依赖图（如上游 upstream-mirror）。
-      ref:
+      scan_ref:
         description: '要扫描的 ref，留空表示当前分支'
         required: false
         type: string
@@ -32,7 +32,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ inputs.scan_ref || github.ref }}
           # BuildConfig.kt 的 getGitVersionCode() 要跑 git rev-list --count HEAD，浅克隆会失败。
           fetch-depth: 0
 
