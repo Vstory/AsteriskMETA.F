@@ -1,0 +1,145 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Kotlin 必须真编译：CodeQL 的 none build mode 只覆盖 Java，遇到 Kotlin 只会告警跳过。
+          - language: java-kotlin
+            build-mode: manual
+          # native 源码全在 submodule 里，none 模式按扩展名扫 source root，checkout 带 submodules 才会被扫到。
+          - language: c-cpp
+            build-mode: none
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # BuildConfig.kt 的 getGitVersionCode() 要跑 git rev-list --count HEAD，浅克隆会失败。
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Make Gradle wrapper executable
+        if: matrix.language == 'java-kotlin'
+        run: chmod +x ./gradlew
+
+      - name: Set up JDK
+        if: matrix.language == 'java-kotlin'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: "26"
+
+      - name: Set up Gradle
+        if: matrix.language == 'java-kotlin'
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+        with:
+          cache-read-only: true
+          # 复用 build cache 会让 compileKotlin 变成 FROM-CACHE，kotlinc 不再启动，CodeQL 提取到 0 个文件。
+          gradle-home-cache-excludes: caches/build-cache-1
+
+      - name: Set up Android command-line tools
+        if: matrix.language == 'java-kotlin'
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          accept-android-sdk-licenses: false
+          packages: ""
+
+      - name: Install Android SDK packages
+        if: matrix.language == 'java-kotlin'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          android_sdk=(android --no-metrics --sdk="$ANDROID_HOME" sdk)
+
+          build_tools_version="$(sed -n 's/^[[:space:]]*const val BUILD_TOOLS_VERSION = "\([^"]\+\)".*/\1/p' buildSrc/src/main/kotlin/BuildConfig.kt | head -n 1)"
+          target_sdk="$(sed -n 's/^[[:space:]]*const val TARGET_SDK = \([0-9]\+\).*/\1/p' buildSrc/src/main/kotlin/BuildConfig.kt | head -n 1)"
+          if [ -z "$target_sdk" ]; then
+            echo "::error::Unable to read ProjectConfig.TARGET_SDK from buildSrc/src/main/kotlin/BuildConfig.kt."
+            exit 1
+          fi
+
+          target_sdk_minor="$(sed -n 's/^[[:space:]]*const val TARGET_SDK_MINOR = \([0-9]\+\).*/\1/p' buildSrc/src/main/kotlin/BuildConfig.kt | head -n 1)"
+          if [ -z "$target_sdk_minor" ]; then
+            echo "::error::Unable to read ProjectConfig.TARGET_SDK_MINOR from buildSrc/src/main/kotlin/BuildConfig.kt."
+            exit 1
+          fi
+
+          ndk_version="$(sed -n 's/^[[:space:]]*const val NDK_VERSION = "\([^"]\+\)".*/\1/p' buildSrc/src/main/kotlin/BuildConfig.kt | head -n 1)"
+          if [ -z "$ndk_version" ]; then
+            echo "::error::Unable to read ProjectConfig.NDK_VERSION from buildSrc/src/main/kotlin/BuildConfig.kt."
+            exit 1
+          fi
+
+          available_packages="$("${android_sdk[@]}" list --all | awk '{ print $1 }')"
+          platform_package="platforms/android-${target_sdk}"
+          if ! grep -Fxq "$platform_package" <<< "$available_packages"; then
+            if grep -Fxq "platforms/android-${target_sdk}.0" <<< "$available_packages"; then
+              platform_package="platforms/android-${target_sdk}.0"
+            else
+              echo "::error::No Android SDK platform package is available for TARGET_SDK=$target_sdk."
+              exit 1
+            fi
+          fi
+
+          build_tools_package="build-tools/$build_tools_version"
+          ndk_package="ndk/$ndk_version"
+          cmake_package="$(printf '%s\n' "$available_packages" | awk '$1 ~ /^cmake\/[0-9]/ { print $1 }' | sort -V | tail -n 1)"
+
+          if ! grep -Fxq "$build_tools_package" <<< "$available_packages"; then
+            echo "::error::Android build-tools package $build_tools_package requested by ProjectConfig.BUILD_TOOLS_VERSION is not available from Android CLI."
+            exit 1
+          fi
+          if ! grep -Fxq "$ndk_package" <<< "$available_packages"; then
+            echo "::error::Android NDK package $ndk_package requested by ProjectConfig.NDK_VERSION is not available from Android CLI."
+            exit 1
+          fi
+          if [ -z "$cmake_package" ]; then
+            echo "::error::No Android CMake package is available from Android CLI."
+            exit 1
+          fi
+
+          "${android_sdk[@]}" install platform-tools "$platform_package" "platforms/android-${target_sdk}.${target_sdk_minor}" "$build_tools_package" "$ndk_package" "$cmake_package"
+
+          echo "ANDROID_BUILD_TOOLS_VERSION=$build_tools_version" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk_version" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$ndk_version" >> "$GITHUB_ENV"
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
+
+      - name: Build (traced by CodeQL)
+        if: matrix.language == 'java-kotlin'
+        # 编译必须落在 init 与 analyze 之间，否则 database finalize 报 no source code seen。
+        # 仓库开了 configuration cache，CodeQL 注入的 init script 在严格 CC 下会被判违规，故显式关掉。
+        run: ./gradlew --no-daemon --no-build-cache --no-configuration-cache :app:assembleRelease -Pcore=mihomo
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        with:
+          category: "/language:${{ matrix.language }}"
