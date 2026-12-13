@@ -54,8 +54,15 @@ jobs:
           except FileNotFoundError:
               print("::warning::semgrep 未生成 SARIF")
               raise SystemExit(0)
-          n = sum(len(r.get("results", [])) for r in d.get("runs", []))
-          print(f"semgrep findings: {n}")
+          # SARIF 会保留被 nosemgrep 抑制的结果，GitHub 不认它的 suppressions，会照旧开告警。
+          for run in d.get("runs", []):
+              run["results"] = [r for r in run.get("results", []) if not r.get("suppressions")]
+          json.dump(d, open("semgrep.sarif", "w"))
+          for run in d.get("runs", []):
+              for r in run.get("results", []):
+                  loc = (r.get("locations") or [{}])[0].get("physicalLocation", {})
+                  print(f"  {r.get('ruleId')}  {loc.get('artifactLocation', {}).get('uri')}:{loc.get('region', {}).get('startLine')}")
+          print(f"semgrep findings: {sum(len(r.get('results', [])) for r in d.get('runs', []))}")
           PY
 
       - name: Upload SARIF
