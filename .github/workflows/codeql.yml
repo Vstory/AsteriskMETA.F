@@ -25,9 +25,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # java-kotlin 腿暂停：CodeQL 2.27.6 的 Kotlin 提取器上限是 < 2.4.30，上游用 Kotlin 2.5.0，
+          # :app:compileReleaseKotlin 在提取器拦截下直接失败，整条腿烧 6 分钟只换来 configuration error。
+          # 恢复条件：CodeQL >= 2.27.8 开始支持 Kotlin 2.5.0（github/codeql#23167），
+          # 届时取消注释下面两项、bump init/analyze 的 action SHA。
+          # 期间 Java/Kotlin 侧由 .github/workflows/semgrep.yml 兜底；check-codeql-kotlin.yml 会在新版本落地时开 issue 提醒。
           # Kotlin 必须真编译：CodeQL 的 none build mode 只覆盖 Java，遇到 Kotlin 只会告警跳过。
-          - language: java-kotlin
-            build-mode: manual
+          # - language: java-kotlin
+          #   build-mode: manual
           # native 源码全在 submodule 里，none 模式按扩展名扫 source root，checkout 带 submodules 才会被扫到。
           - language: c-cpp
             build-mode: none

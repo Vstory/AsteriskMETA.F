@@ -112,3 +112,24 @@ jobs:
           # 仓库开了 configuration cache，Gradle 9.8+ 下 CC 会让依赖图生成失败或产出空图。
           additional-arguments: --no-configuration-cache -Pcore=${{ matrix.core }}
           dependency-graph-continue-on-failure: false
+
+      # 判定 Dependabot 报上来的传递依赖究竟落在构建期还是运行时：两个 classpath 各列一遍。
+      - name: Dump classpaths to triage alerts
+        if: matrix.core == 'mihomo'
+        shell: bash
+        run: |
+          set -uo pipefail
+          pattern='bcprov|bcpkix|bcutil|jose4j|jdom2|commons-lang3|guava|httpclient'
+
+          ./gradlew --no-daemon --no-configuration-cache buildEnvironment > /tmp/build-env.txt 2>&1 || true
+          echo "===== buildscript / plugin classpath（构建期）====="
+          grep -B4 -E "$pattern" /tmp/build-env.txt || echo "(无命中)"
+
+          ./gradlew --no-daemon --no-configuration-cache :app:dependencies --configuration releaseRuntimeClasspath > /tmp/runtime.txt 2>&1 || true
+          echo "===== :app releaseRuntimeClasspath（运行时，随 APK；总 $(wc -l < /tmp/runtime.txt) 行）====="
+          grep -B6 -E "$pattern" /tmp/runtime.txt || echo "(无命中)"
+
+          echo "===== 汇总：包 | buildEnvironment 命中行数 | releaseRuntimeClasspath 命中行数 ====="
+          for p in bcprov-jdk18on bcpkix-jdk18on bcutil-jdk18on jose4j jdom2 commons-lang3 guava httpclient; do
+            printf '%-22s | %-3s | %s\n' "$p" "$(grep -c "$p" /tmp/build-env.txt || true)" "$(grep -c "$p" /tmp/runtime.txt || true)"
+          done

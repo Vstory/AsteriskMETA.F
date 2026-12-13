@@ -1,0 +1,71 @@
+name: Check · CodeQL Kotlin support
+
+# codeql.yml 的 java-kotlin 腿因为 Kotlin 2.5.0 超出 CodeQL 提取器上限而注释掉了。
+# 这个 workflow 每周看一眼 CodeQL 的 bundle 版本，够新就开 issue 提醒恢复，免得一直靠人记着。
+
+on:
+  schedule:
+    - cron: "31 2 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    name: Check bundle version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Compare against target version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # CodeQL 官方承诺 2.27.8 起支持 Kotlin 2.5.0；若之后又推迟，改这里。
+          NEED: "2.27.8"
+        run: |
+          set -uo pipefail
+
+          latest="$(gh api "repos/github/codeql-action/releases?per_page=40" \
+            --jq '[.[].tag_name
+                   | select(startswith("codeql-bundle-v"))
+                   | ltrimstr("codeql-bundle-v")
+                   | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))]
+                  | sort_by(split(".") | map(tonumber))
+                  | last' 2>/dev/null)"
+
+          if [ -z "${latest:-}" ]; then
+            echo "::warning::未能从 GitHub API 读到 codeql-action 的 bundle 版本，本次跳过。"
+            exit 0
+          fi
+
+          echo "latest bundle: ${latest} / 需要 >= ${NEED}"
+
+          if [ "$(printf '%s\n%s\n' "$NEED" "$latest" | sort -V | head -n 1)" != "$NEED" ]; then
+            echo "CodeQL 尚未支持 Kotlin 2.5.0，继续等。"
+            exit 0
+          fi
+
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+            --search 'in:title CodeQL 已支持 Kotlin 2.5' --json number --jq 'length' 2>/dev/null || echo 0)"
+          if [ "${existing:-0}" -gt 0 ]; then
+            echo "已有提醒 issue，跳过。"
+            exit 0
+          fi
+
+          body="$(printf '%s\n' \
+            "CodeQL bundle 已到 **${latest}**，达到支持 Kotlin 2.5.0 的版本要求（>= ${NEED}，见 github/codeql#23167）。" \
+            "" \
+            "恢复步骤：" \
+            "" \
+            "1. \`.github/workflows/codeql.yml\` 的 matrix 里取消注释 \`java-kotlin\` 两项（保留 \`build-mode: manual\`）。" \
+            "2. 把 \`codeql-action/init\` 与 \`codeql-action/analyze\` 的 SHA 和版本注释 bump 到包含该 bundle 的 action 版本。" \
+            "3. 手动跑一次 workflow_dispatch，确认 \`Analyze (java-kotlin)\` 通过、日志里没有 \`Kotlin version too recent\`。" \
+            "4. 确认 Semgrep 与 CodeQL 的告警没有大面积重复后，再决定 \`.github/workflows/semgrep.yml\` 保留作补充还是删除。")"
+
+          gh issue create --repo "$GITHUB_REPOSITORY" \
+            --title "CodeQL ${latest} 已支持 Kotlin 2.5，可恢复 java-kotlin 分析" \
+            --body "$body"
+
+          echo "已创建提醒 issue。"
