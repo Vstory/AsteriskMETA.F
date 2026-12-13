@@ -126,6 +126,11 @@ tasks.named("preBuild") {
 }
 
 dependencies {
+    // dexlib2 传递进来的 guava 31.1-android 带 CVE-2023-2976（临时目录权限）与 CVE-2020-8908，
+    // 两者都在 33.x 里被移除/修掉；dexlib2 只用到 Immutable* 这类稳定 API，跨版本安全。
+    constraints {
+        implementation("com.google.guava:guava:33.8.0-android")
+    }
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
     implementation(libs.compose.material.icons.extended)

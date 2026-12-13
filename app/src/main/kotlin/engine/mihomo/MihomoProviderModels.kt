@@ -299,7 +299,9 @@ private fun String.resolveAsCmfaProviderRoot(): String {
     return result.joinToString("/")
 }
 
+// mihomo 对未写 path 的 provider 用 md5(url) 当文件名，换摘要算法会找不到内核已下载的缓存文件。
 private fun String.md5Hex(): String {
+    // nosemgrep: kotlin.lang.security.use-of-md5.use-of-md5
     val bytes = MessageDigest.getInstance("MD5").digest(toByteArray(Charsets.UTF_8))
     return bytes.joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xff) }
 }
