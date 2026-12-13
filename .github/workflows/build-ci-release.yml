@@ -1,0 +1,484 @@
+# ══════════════════════════════════════════════════════════════════════════════
+# CI 构建发布：任意分支 push 即出包，每次构建发成一个**独立 tag 的预发布页**。
+#   Tag 形如 v1.3.4-r261214.0200.34f11ee = 版本-r年月日.时分.短号，与 Mishka.F / Kelivo.F 同一口径。
+#
+#   本仓库是 fork（Vstory/AsteriskMETA.F），出包由**本文件**负责；上游自带的 release.yml 与
+#   ci.yml 已设为 disabled_manually 留作对照，不再参与构建（它们的 action 用浮标版本、签名读
+#   RELEASE_* 一套不同的 secret 名、且不做产物门禁）。
+#
+#   与原上游 release.yml 的差异（同步上游时注意保留）：
+#     ① 签名 secret 名改成与其它项目统一的一组：KEY_BASE64 / SIGNING_KEY_ALIAS /
+#        SIGNING_STORE_PASSWORD / SIGNING_KEY_PASSWORD（见 tokens/Signing/）
+#     ② action 一律钉完整 40 位 SHA，禁 @vN / @main
+#     ③ versionCode 仍用 git 提交数（与上游口径一致），versionName 不加构建元数据段
+#     ④ 去掉 Telegram 推送
+#     ⑤ 加了产物门禁（包名/显示名/启动类/单 ABI/核心 so/版本号/签名指纹/签名方案）与命名自检
+#     ⑥ 加了「同分支新推送取消旧构建 + 清掉被取消 run 留下的空壳页」
+# ══════════════════════════════════════════════════════════════════════════════
+# ── action 引用（规则：工程域/脚本编写规则流程.md §CI 工作流）──
+#   uses 一律钉完整 40 位 SHA；升级前按规程核对「最新」与「安全」两件事 —— 构建绿不等于安全。
+#   当前定版：checkout v7.0.1 / setup-java v6.1.0 / cache v6.1.0 / upload-artifact v7.0.2
+# ══════════════════════════════════════════════════════════════════════════════
+name: Build · CI · Release
+
+run-name: "Build · CI · Release · ${{ github.ref_name }}"
+
+on:
+  push:
+    # ⚠️ 必须显式写 branches：只写 paths-ignore 时**标签推送也会触发**（本工作流建的 tag
+    #   会反手把 CI 跑一遍）。`[ '**' ]` 只匹配分支，恰好把标签挡在外面。
+    branches: ['**']
+    paths-ignore:            # 纯文档/数据文件改动不必出包
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
+  workflow_dispatch:
+
+# 并发：新推送取消同分支的旧构建（跨分支仍并行，靠 group 里的 ref 隔开）。
+#   ⚠️ 取消只终止进程、**不负责收尾**：页面已建、资产没传完就被杀的 run 会在 releases 里
+#      留下空壳页 ⇒ 由后续 run 的第一个步骤「Sweep cancelled shells」清掉。
+concurrency:
+  group: build-ci-release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write   # 发布 Release 需要写权限
+
+env:
+  # 版本号来源：versionName 是这里的常量（sed 取第一处 VERSION_NAME）
+  VERSION_FILE: buildSrc/src/main/kotlin/BuildConfig.kt
+  JAVA_VERSION: '21'
+  # compileSdk 37 + minorApiLevel 2 ⇒ 平台包名必须带 minor（AGP 按这个名字去找目录）
+  ANDROID_PLATFORM: android-37.2
+  BUILD_TOOLS: 37.0.0
+  NDK_VERSION: 30.0.16248370
+  # 产物门禁：包名 / 显示名 / 启动类 / 固定密钥的证书指纹（SHA-256 大写无冒号）
+  #   启动类钉的是 activity-alias（manifest 里带 MAIN/LAUNCHER 的是它），不是 targetActivity
+  EXPECT_PACKAGE: org.asterisk.zcc.ameta
+  EXPECT_LABEL: AsteriskMETA
+  EXPECT_ACTIVITY: app.ui.LauncherActivityAlias
+  EXPECT_ACTIVITY_TARGET: app.MainActivity
+  EXPECTED_CERT_SHA256: '8D1B6022D3E3BB837A3BA1870E0EEAC8650F9470B8287EDF549DACEC9E9E2A64'
+  # abi splits 全开（对齐上游）⇒ 每个 core 出 4 个包
+  APK_DIR: app/build/outputs/apk/release
+
+jobs:
+  build:
+    name: Build ${{ matrix.core }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        core: [mihomo, meow]
+    env:
+      CORE: ${{ matrix.core }}
+      # checkout 内部的 `git init` 会为默认分支名打 hint（那个空仓库随即被覆盖）。环境变量
+      #   等同命令行 -c，优先级高于 global config。
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: init.defaultBranch
+      GIT_CONFIG_VALUE_0: main
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # versionCode = git 提交数 ⇒ 浅克隆会算错
+          fetch-depth: 0
+          # native 模块（hevtun/asteriskd/bpf2socks/bpfmatcher/enhance）全是子模块，缺一即编不出来
+          submodules: recursive
+
+      # concurrency 杀掉的 run 来不及收尾：页面已建、资产没传完就被 SIGTERM ⇒ releases 列表里
+      #   留下点开装不上的空壳页。由下一个 run 在**最前面**顺手清掉。
+      #   两条判据缺一不可：① 该 commit 的构建 run 既无 success 也无 pending ② 页面资产里
+      #   一个 apk 都没有。tag 必须匹配本流水线的正则（仓库里还有上游发的正式版页，不能一起删）。
+      #   只在 mihomo 那一腿跑，避免两个 matrix job 同时扫同一批页面。
+      - name: Sweep cancelled shells
+        if: matrix.core == 'mihomo'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?-r[0-9]{6}\.[0-9]{4}\.[0-9a-f]{8}$'
+          gh api "repos/${REPO}/releases?per_page=20" \
+            --jq '.[] | select(.prerelease) | "\(.tag_name)\t\(.target_commitish)"' \
+          | while IFS=$'\t' read -r tag sha; do
+              [[ "$tag" =~ $TAG_RE ]] || continue
+              runs="$(gh api \
+                "repos/${REPO}/actions/workflows/build-ci-release.yml/runs?head_sha=${sha}&per_page=100" \
+                --jq '[.workflow_runs[] | .conclusion // "pending"] | join(",")')" \
+                || { echo "::warning::查询 ${sha} 的构建记录失败，跳过 ${tag}"; continue; }
+              [ -n "$runs" ] || continue
+              case ",${runs}," in
+                *,success,*) continue ;;
+                *,pending,*) continue ;;
+              esac
+              apks="$(gh api "repos/${REPO}/releases/tags/${tag}" \
+                        --jq '[.assets[] | select(.name | endswith(".apk"))] | length')" \
+                || { echo "::warning::读取 ${tag} 的资产列表失败，跳过"; continue; }
+              [ "$apks" -eq 0 ] || continue
+              echo "清理被取消构建留下的空壳页：${tag}（构建结论：${runs}）"
+              gh release delete "$tag" --cleanup-tag --yes \
+                || { echo "::warning::清理 ${tag} 失败（需要 contents: write）"; }
+            done
+
+      - name: Set up JDK
+        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: 'temurin'
+          java-version: ${{ env.JAVA_VERSION }}
+
+      # Android SDK：项目钉的 platform / build-tools / NDK 常不在 runner 镜像里，显式装 + 断言。
+      #   ⚠️ 自 API 37 起平台包名带 minor：本项目 minorApiLevel=2 ⇒ AGP 只认 platforms/android-37.2
+      #   ⚠️ 缺任一项都要在此失败，不留到 Gradle 报含糊错
+      - name: Set up Android SDK
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKM="$(command -v sdkmanager || echo "$SDK/cmdline-tools/latest/bin/sdkmanager")"
+          echo "SDK=$SDK"
+          echo "sdkmanager=$SDKM"
+
+          yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+          # cmake 取可用的最新版（项目未钉具体版本，AGP 用默认）
+          CMAKE_PKG="$("$SDKM" --list 2>/dev/null | grep -oE 'cmake;[0-9][0-9.]*' | sort -V | tail -1)"
+          [ -n "$CMAKE_PKG" ] || { echo "::error::Android SDK 里没有可安装的 cmake 包"; exit 1; }
+          for pkg in "platforms;${ANDROID_PLATFORM}" "build-tools;${BUILD_TOOLS}" \
+                     "ndk;${NDK_VERSION}" "$CMAKE_PKG"; do
+            "$SDKM" "$pkg" >/dev/null 2>&1 || sudo "$SDKM" "$pkg" >/dev/null 2>&1 \
+              || echo "::warning::$pkg 安装返回非零"
+          done
+
+          test -f "$SDK/platforms/${ANDROID_PLATFORM}/android.jar" \
+            || { echo "::error::platforms/${ANDROID_PLATFORM} 未就位"; exit 1; }
+          test -x "$SDK/build-tools/${BUILD_TOOLS}/aapt2" \
+            || { echo "::error::build-tools ${BUILD_TOOLS} 就位失败"; exit 1; }
+          test -d "$SDK/ndk/${NDK_VERSION}" \
+            || { echo "::error::ndk ${NDK_VERSION} 就位失败"; exit 1; }
+          echo "platforms: $(ls "$SDK/platforms" | tr '\n' ' ')"
+          echo "build-tools: $(ls "$SDK/build-tools" | tr '\n' ' ')"
+          echo "ndk: $(ls "$SDK/ndk" | tr '\n' ' ')"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$SDK/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      # 只缓依赖输入（Gradle caches / wrapper），不缓构建产物与任何身份/时效信息
+      - name: Gradle cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: Compute build info
+        id: info
+        run: |
+          set -euo pipefail
+          echo "short=${GITHUB_SHA:0:8}" >> "$GITHUB_OUTPUT"
+          echo "commit=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "ts=$(TZ=Asia/Shanghai date +%Y%m%d-%H%M)" >> "$GITHUB_OUTPUT"
+
+      # tag / 页面名 / 产物名集中一次算出：产物名被三处引用（重命名 / 自检正则 / 发布），
+      #   任一处漏改都是静默错 ⇒ 只能有一个来源。也刻意放在编译之前 —— 解析失败只花几秒。
+      #
+      # 命名：AsteriskMETA_<版本>.<code>_<年月日-时分>_ci-<core>-<abi>_<短号>.apk
+      #   versionCode 用 git 提交数（与上游口径一致）
+      - name: Resolve names
+        id: target
+        env:
+          TS: ${{ steps.info.outputs.ts }}
+          SHORT: ${{ steps.info.outputs.short }}
+        run: |
+          set -euo pipefail
+          VER="$(sed -nE 's/^[[:space:]]*const val VERSION_NAME = "([^"]+)".*/\1/p' "$VERSION_FILE" | head -1)"
+          [ -n "$VER" ] || { echo "::error::读不到 versionName（$VERSION_FILE）"; exit 1; }
+          VER="$(printf '%s' "$VER" | tr -d '[:space:]')"
+          case "$VER" in
+            ""|*[!A-Za-z0-9._-]*) echo "::error::版本名含非法字符：'$VER'"; exit 1 ;;
+          esac
+
+          CODE="$(git rev-list --count HEAD)"
+          [ -n "$CODE" ] || { echo "::error::读不到 git 提交数"; exit 1; }
+
+          # 年份压成两位：20261214-0200 → 261214-0200；页面按 tag 名排序，故拆成 yymmdd.hhmm
+          STAMP="${TS:2:6}-${TS##*-}"
+          TAG="v${VER}-r${STAMP//-/.}.${SHORT}"
+          {
+            echo "tag=$TAG"
+            echo "name=$TAG"
+            echo "prerelease=true"
+          } >> "$GITHUB_OUTPUT"
+          for kv in "VER=$VER" "CODE=$CODE" "STAMP=$STAMP" "SHORT=$SHORT"; do
+            echo "$kv" >> "$GITHUB_ENV"
+          done
+          echo "tag=$TAG versionName=$VER versionCode=$CODE"
+
+      # 签名：从 secrets 解码**固定密钥**（各项目共用同一把，见 tokens/Signing/）。
+      #   ⚠️ secret 一律经 env 传入、run 里只引用变量名 —— 不把 ${{ secrets.X }} 写进正文：
+      #      值里若含 `$` 或反引号会被 shell 二次展开，且在签名报错前毫无提示。
+      #   ⚠️ 缺 secret 时**直接失败**：不回退 debug 签名 —— 「构建成功、签名不对」要等覆盖安装
+      #      时才暴露（覆盖安装会因签名不同而失败）。
+      - name: Prepare signing (fixed key from secrets)
+        env:
+          KEY_BASE64: ${{ secrets.KEY_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=""
+          for v in KEY_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            [ -n "${!v}" ] || missing="$missing $v"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::缺少签名 secret:$missing —— 拒绝回退（那会让产物无法覆盖升级）"
+            exit 1
+          fi
+
+          KS="$GITHUB_WORKSPACE/ci-signing.jks"
+          printf '%s' "$KEY_BASE64" | base64 -d > "$KS"
+          # 就地自检：库能否用该口令打开、别名是否存在。否则「KEY_BASE64 其实是另一个库 /
+          #   口令与 secret 不一致」会拖到 apksigner 才报错，且信息含糊。
+          keytool -list -keystore "$KS" -storepass:env STORE_PASSWORD -alias "$KEY_ALIAS" >/dev/null 2>&1 \
+            || { echo "::error::密钥库打不开或别名不存在 —— 核对 KEY_BASE64 / SIGNING_STORE_PASSWORD / SIGNING_KEY_ALIAS"; exit 1; }
+          echo "已校验：密钥库可打开、别名存在"
+
+      - name: Gradle build
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:assembleRelease -Pcore="${CORE}"
+          ls -la "$APK_DIR" || true
+
+      # 签名与 zipalign 在 Gradle 之外做（项目没有 signingConfig）：先对齐再签，签完立刻验。
+      - name: Sign APKs
+        env:
+          STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KS="$GITHUB_WORKSPACE/ci-signing.jks"
+          zipalign="$ANDROID_SDK_ROOT/build-tools/${BUILD_TOOLS}/zipalign"
+          apksigner="$ANDROID_SDK_ROOT/build-tools/${BUILD_TOOLS}/apksigner"
+          [ -x "$zipalign" ]  || { echo "::error::找不到 zipalign"; exit 1; }
+          [ -x "$apksigner" ] || { echo "::error::找不到 apksigner"; exit 1; }
+
+          mkdir -p signed-apks
+          shopt -s nullglob
+          n=0
+          for apk in "$APK_DIR"/*.apk; do
+            base="$(basename "$apk" .apk)"
+            aligned="$RUNNER_TEMP/${base}-aligned.apk"
+            signed="signed-apks/${base}-signed.apk"
+            "$zipalign" -p -f 4 "$apk" "$aligned"
+            "$apksigner" sign \
+              --ks "$KS" \
+              --ks-pass env:STORE_PASSWORD \
+              --ks-key-alias "$KEY_ALIAS" \
+              --key-pass env:KEY_PASSWORD \
+              --out "$signed" \
+              "$aligned"
+            "$apksigner" verify "$signed" >/dev/null
+            n=$((n + 1))
+          done
+          [ "$n" -gt 0 ] || { echo "::error::没有产出任何 APK"; exit 1; }
+          echo "已签名 $n 个包"
+
+      # 只落盘 + 自检：发布名由 Resolve names 的口径算出，ABI 从实际文件名反推
+      - name: Collect and assert naming
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          shopt -s nullglob
+          for apk in signed-apks/*.apk; do
+            base="$(basename "$apk")"
+            abi="universal"
+            case "$base" in
+              *arm64-v8a*)   abi="arm64-v8a" ;;
+              *armeabi-v7a*) abi="armeabi-v7a" ;;
+              *x86_64*)      abi="x86_64" ;;
+              *x86*)         abi="x86" ;;
+            esac
+            [ "$abi" != universal ] || { echo "::error::无法从产物名判定 ABI：$base"; exit 1; }
+            cp -- "$apk" "dist/${EXPECT_LABEL}_${VER}.${CODE}_${STAMP}_ci-${CORE}-${abi}_${SHORT}.apk"
+          done
+
+          RE="^${EXPECT_LABEL}_[0-9A-Za-z._-]+_[0-9]{6}-[0-9]{4}_ci-(mihomo|meow)-(arm64-v8a|armeabi-v7a|x86|x86_64)_[0-9a-f]{8}\.apk$"
+          apks=(dist/*.apk)
+          [ "${#apks[@]}" -eq 4 ] \
+            || { echo "::error::每个 core 应产出 4 个 ABI 包，实际 ${#apks[@]} 个"; exit 1; }
+          for f in "${apks[@]}"; do
+            B="$(basename "$f")"
+            printf '%s' "$B" | grep -qE "$RE" \
+              || { echo "::error::产物名与规则不符（或含空格/括号等 URL 不友好字符）: $B"; exit 1; }
+          done
+          echo "✅ 命名自检通过"
+          ls -la dist
+
+      # 断言产物真的可用：包名 / 显示名 / 启动类 / 单 ABI / 核心 so / 版本号 / 签名 —— 全是
+      #   静默失败模式（包照样装、照样跑，只是核心库缺失或签名不对），故必须做成门禁。
+      - name: Verify APK
+        run: |
+          set -euo pipefail
+          APKSIGNER="$ANDROID_SDK_ROOT/build-tools/${BUILD_TOOLS}/apksigner"
+          AAPT2="$ANDROID_SDK_ROOT/build-tools/${BUILD_TOOLS}/aapt2"
+          [ -x "$APKSIGNER" ] || { echo "::error::找不到 apksigner"; exit 1; }
+          [ -x "$AAPT2" ]     || { echo "::error::找不到 aapt2"; exit 1; }
+
+          for APK in dist/*.apk; do
+            NAME="$(basename "$APK")"
+            ABI="$(printf '%s' "$NAME" | sed -nE 's/.*_ci-[a-z]+-(arm64-v8a|armeabi-v7a|x86_64|x86)_[0-9a-f]{8}\.apk$/\1/p')"
+            [ -n "$ABI" ] || { echo "::error::$NAME 无法从文件名判定 ABI"; exit 1; }
+            echo "════ 校验 $NAME（$ABI）"
+
+            # grep 无匹配返回 1，在 bash -e 下会让赋值语句整体失败 ⇒ 一律「先抓、再显式判空」
+            BADGING="$("$AAPT2" dump badging "$APK" 2>/dev/null || true)"
+            PKG_LINE="$(printf '%s' "$BADGING" | grep -m1 "^package:" || true)"
+            [ -n "$PKG_LINE" ] || { echo "::error::$NAME 读不到 badging 的 package 行"; exit 1; }
+
+            # ① 身份三项：包名 / 显示名 / 启动类
+            printf '%s' "$PKG_LINE" | grep -Fq "name='${EXPECT_PACKAGE}'" \
+              || { echo "::error::$NAME 包名不是 ${EXPECT_PACKAGE}：$PKG_LINE"; exit 1; }
+            LABEL_LINE="$(printf '%s' "$BADGING" | grep -m1 "^application-label:" || true)"
+            printf '%s' "$LABEL_LINE" | grep -Fq "'${EXPECT_LABEL}'" \
+              || { echo "::error::$NAME 显示名不是 ${EXPECT_LABEL}：${LABEL_LINE:-未读到}"; exit 1; }
+            # manifest 里带 MAIN/LAUNCHER 的是 activity-alias（app.ui.LauncherActivityAlias），
+            #   targetActivity 是 app.MainActivity；aapt2 各版本对 badging 上报的可能是二者之一，
+            #   故两个都认 —— 任一个都说明入口没跑偏
+            printf '%s' "$BADGING" | grep -Eq "launchable-activity: name='(${EXPECT_ACTIVITY}|${EXPECT_ACTIVITY_TARGET})'" \
+              || { echo "::error::$NAME 启动类既不是 ${EXPECT_ACTIVITY} 也不是 ${EXPECT_ACTIVITY_TARGET}"; exit 1; }
+            echo "  ✅ 包名 ${EXPECT_PACKAGE} / 显示名 ${EXPECT_LABEL} / 启动类 ${EXPECT_ACTIVITY}"
+
+            # ② 单 ABI（splits.abi 全开、isUniversalApk 未启用）
+            NC="$(printf '%s' "$BADGING" | grep -m1 "^native-code:" || true)"
+            [ "$NC" = "native-code: '${ABI}'" ] \
+              || { echo "::error::$NAME 的 native-code 不是单一 ${ABI}：${NC:-未读到}"; exit 1; }
+            echo "  ✅ 单 ABI：${ABI}"
+
+            # ③ 核心 so 必须在包里：mihomo → libclash、meow → libclash-rs（AAR 依赖）。
+            #    缺了应用照样装得上、启动后代理不可用 —— 最典型的静默失败。
+            SOS="$(unzip -l "$APK" | awk -v p="lib/${ABI}/" '$4 ~ "^"p".*clash.*\\.so$" { print $4 }')"
+            [ -n "$SOS" ] || { echo "::error::$NAME 缺 lib/${ABI}/ 下的核心 so（core=${CORE}）"; unzip -l "$APK" | grep "lib/${ABI}/" || true; exit 1; }
+            case "$CORE" in
+              mihomo) printf '%s' "$SOS" | grep -q "libclash\.so$" \
+                        || { echo "::error::$NAME 缺 libclash.so（core=mihomo）"; exit 1; } ;;
+              meow)   printf '%s' "$SOS" | grep -q "libclash-rs\.so$" \
+                        || { echo "::error::$NAME 缺 libclash-rs.so（core=meow）"; exit 1; } ;;
+            esac
+            echo "  ✅ 核心 so：$(printf '%s' "$SOS" | tr '\n' ' ')"
+
+            # ④ 版本号与源码一致
+            printf '%s' "$PKG_LINE" | grep -Fq "versionCode='${CODE}'" \
+              || { echo "::error::$NAME 的 versionCode 与 git 提交数不符（期望 ${CODE}）：$PKG_LINE"; exit 1; }
+            printf '%s' "$PKG_LINE" | grep -Fq "versionName='${VER}'" \
+              || { echo "::error::$NAME 的 versionName 与源码不符（期望 ${VER}）：$PKG_LINE"; exit 1; }
+            echo "  ✅ 版本号与源码一致：${VER}(${CODE})"
+
+            # ⑤ release 变体不得带 debuggable
+            DBG="$(printf '%s' "$BADGING" | grep -c "^application-debuggable$" || true)"
+            [ "$DBG" -eq 0 ] \
+              || { echo "::error::$NAME 名为 release 但 badging 含 application-debuggable"; exit 1; }
+            echo "  ✅ release 变体（非 debuggable）"
+
+            # ⑥ 签名有效 + 指纹等于固定密钥
+            OUT="$("$APKSIGNER" verify --print-certs "$APK" 2>&1 || true)"
+            if printf '%s' "$OUT" | grep -qi 'DOES NOT VERIFY\|Missing.*signature\|no signature'; then
+              echo "::error::$NAME 未通过签名校验 —— 拒绝发布"; printf '%s\n' "$OUT"; exit 1
+            fi
+            DIGEST="$(printf '%s' "$OUT" | sed -nE 's/^.*certificate SHA-256 digest: ([0-9a-fA-F]+).*$/\1/p' | head -1)"
+            [ -n "$DIGEST" ] || { echo "::error::$NAME 读不到签名证书指纹"; printf '%s\n' "$OUT"; exit 1; }
+            ACTUAL="$(printf '%s' "$DIGEST" | tr -d ':' | tr 'a-f' 'A-F')"
+            if [ "$ACTUAL" != "$EXPECTED_CERT_SHA256" ]; then
+              echo "::error::$NAME 签名指纹与固定密钥不符 —— 拒绝发布"
+              echo "  期望: $EXPECTED_CERT_SHA256"
+              echo "  实际: $ACTUAL"
+              exit 1
+            fi
+            echo "  ✅ 签名指纹与固定密钥一致"
+
+            # ⑦ 签名方案 v2+v3（minSdk 26 ⇒ 不断言 v1；带 --min-sdk-version 24 才能如实上报 v2）
+            VERBOSE="$("$APKSIGNER" verify --verbose --min-sdk-version 24 "$APK" 2>&1 || true)"
+            for scheme in v2 v3; do
+              printf '%s' "$VERBOSE" | grep -qE "Verified using ${scheme} scheme.*: true" \
+                || { echo "::error::$NAME 未启用 ${scheme} 签名方案"; printf '%s\n' "$VERBOSE"; exit 1; }
+            done
+            echo "  ✅ 签名方案含 v2+v3"
+          done
+
+      # artifact 名必须带 run_number：upload-artifact 拒绝同名 artifact（不是覆盖），而
+      #   「同一 commit、同一分钟重复触发」会让 ts 与短号都相同
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk-${{ matrix.core }}-${{ github.run_number }}
+          path: dist/*.apk
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0   # 重算 tag 需要同一口径的 git 提交数
+
+      - name: Download artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          # gh run download 按名取本次 run 的全部产物；两个 core 的 artifact 解到各自目录
+          gh run download "$GITHUB_RUN_ID" -R "$REPO" --pattern 'apk-*' -D artifacts
+          find artifacts -name '*.apk' -exec cp {} dist/ \;
+          n="$(find dist -name '*.apk' | wc -l)"
+          echo "共 $n 个包"
+          [ "$n" -eq 8 ] || { echo "::error::应有 8 个包（2 core × 4 ABI），实际 $n 个"; exit 1; }
+          ls -la dist
+
+      # 每次构建发一个独立 tag 的预发布页：同 tag 重跑走 edit + clobber 覆盖。
+      #   ⚠️ 不要给 asset 写 label：GitHub 用 label 顶替文件名显示，看着就像「产物名不对」。
+      - name: Publish to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # tag 与产物名必须同源：build / publish 是两个 job，各自取一次「当前时间」会跨分钟，
+          #   故一律从**实际产物名**反推，不重算时间戳。
+          #   AsteriskMETA_<ver>.<code>_<yymmdd-hhmm>_ci-<core>-<abi>_<short>.apk
+          FIRST="$(find dist -name '*.apk' | sort | head -1)"
+          STEM="$(basename "$FIRST" .apk)"
+          STEM="${STEM#${EXPECT_LABEL}_}"
+          SHORT="${STEM##*_}"
+          REST="${STEM%_${SHORT}}"
+          STAMP="$(printf '%s' "$REST" | sed -nE 's/^[^_]+_([0-9]{6}-[0-9]{4})_ci-.*$/\1/p')"
+          VC="$(printf '%s' "$REST" | sed -nE 's/^([^_]+)_[0-9]{6}-[0-9]{4}_ci-.*$/\1/p')"
+          [ -n "$STAMP" ] && [ -n "$VC" ] && [ -n "$SHORT" ] \
+            || { echo "::error::无法从产物名解析出版本/时间戳/短号：$(basename "$FIRST")"; exit 1; }
+          CODE="${VC##*.}"
+          VER="${VC%.*}"
+          TAG="v${VER}-r${STAMP//-/.}.${SHORT}"
+          echo "tag=$TAG ver=$VER code=$CODE stamp=$STAMP short=$SHORT"
+
+          NOTES="**Commit** [\`${SHORT}\`](https://github.com/${REPO}/commit/${GITHUB_SHA}) · **Branch** \`${GITHUB_REF_NAME}\` · **Version** ${VER} (versionCode ${CODE}) · **Cores** mihomo + meow · **ABI** arm64-v8a / armeabi-v7a / x86 / x86_64"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "tag $TAG 已存在 —— 按重跑处理"
+            gh release edit "$TAG" --notes "$NOTES" --prerelease --latest=false
+          else
+            gh release create "$TAG" --title "$TAG" --notes "$NOTES" --prerelease --target "$GITHUB_SHA"
+          fi
+
+          # 资产按 core 分组上传：mihomo 排前，ABI 顺序固定
+          for core in mihomo meow; do
+            for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+              f="dist/${EXPECT_LABEL}_${VC}_${STAMP}_ci-${core}-${abi}_${SHORT}.apk"
+              [ -f "$f" ] || { echo "::warning::缺 ${core}/${abi}"; continue; }
+              gh release upload "$TAG" "$f" --clobber
+            done
+          done
+          echo "已发布：https://github.com/${REPO}/releases/tag/${TAG}"
