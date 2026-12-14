@@ -90,6 +90,9 @@ jobs:
         # 首跑以「收集到多少」为目标，不让个别模块的缺头噪音把整条流水判红。
         continue-on-error: true
         run: |
+          # GitHub 对 shell: bash 默认加 -e，clang 遇到编译错误必然返回非 0；不显式关掉
+          # 的话第一个失败模块就会终止整个脚本，后面的模块被静默跳过（首跑即此症状）。
+          set +e
           set -uo pipefail
 
           # include 根与真实构建一致：各 build task 都是 -I<模块源码根>（见 buildSrc 下
@@ -174,6 +177,8 @@ jobs:
                               }
                           }],
                       })
+          except OSError as exc:
+              print(f"::warning::clang-diag.txt unreadable: {exc}")
 
           sarif = {
               "version": "2.1.0",
@@ -204,6 +209,8 @@ jobs:
         # 同样不阻断。
         continue-on-error: true
         run: |
+          # 同 clang 步骤：GitHub 默认 -e 会让第一个有编译错误的模块终止整个循环。
+          set +e
           set -uo pipefail
           scan() {
             local name="$1" root="$2"
