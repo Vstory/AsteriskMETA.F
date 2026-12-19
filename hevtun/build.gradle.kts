@@ -61,10 +61,10 @@ val syncHevSocks5TunnelVersion = tasks.register<SyncGitSubmoduleVersionTask>("sy
     submodulePath.set(hevSocks5TunnelSubmoduleDir.asFile.relativeTo(rootProject.projectDir).invariantSeparatorsPath)
 }
 
-// 上游补丁与 fork/patches/hevtun 合并后再交给任务，文件名决定应用顺序。
+// 上游补丁与 fork_edits/patches/hevtun 合并后再交给任务，文件名决定应用顺序。
 private val stageHevTunPatches = tasks.register<Sync>("stageHevTunPatches") {
     from(layout.projectDirectory.dir("src/main/patches"))
-    from(rootProject.layout.projectDirectory.dir("fork/patches/hevtun"))
+    from(rootProject.layout.projectDirectory.dir("fork_edits/patches/hevtun"))
     into(layout.buildDirectory.dir("fork-patches/hevtun"))
 }
 

@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# fork/patches/<name> -> (submodule source, upstream patch directory applied first)
+# fork_edits/patches/<name> -> (submodule source, upstream patch directory applied first)
 TARGETS = {
     "hevtun": (
         ROOT / "hevtun/src/main/jni/hev-socks5-tunnel",
@@ -59,7 +59,7 @@ def verify(name: str, source: Path, upstream_patches: Path, fork_patches: Path) 
 def main() -> int:
     failed = False
     for name, (source, upstream_patches) in TARGETS.items():
-        fork_patches = ROOT / "fork/patches" / name
+        fork_patches = ROOT / "fork_edits/patches" / name
         if not fork_patches.is_dir():
             continue
         failed |= not verify(name, source, upstream_patches, fork_patches)
