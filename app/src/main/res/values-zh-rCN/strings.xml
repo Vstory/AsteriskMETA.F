@@ -84,8 +84,8 @@
     <string name="home_waiting_for_network_samples">正在等待流量数据</string>
     <string name="home_no_proxy">尚未选择节点</string>
     <string name="home_no_subscription">当前配置暂无订阅用量信息</string>
-    <string name="home_service_disabled">服务未启用</string>
-    <string name="home_service_enabled">服务已启用</string>
+    <string name="home_service_disabled">已停止</string>
+    <string name="home_service_enabled">运行中</string>
     <string name="home_service_start">启动服务</string>
     <string name="home_service_starting">启动中…</string>
     <string name="home_service_stop">停止服务</string>
@@ -102,7 +102,6 @@
     <string name="mihomo_dashboard_network_detection_checking">检测中…</string>
     <string name="mihomo_dashboard_no_profile">未配置</string>
     <string name="mihomo_dashboard_start_empty_profile">当前配置没有 YAML 内容</string>
-    <string name="mihomo_dashboard_start_failed">启动代理失败</string>
     <string name="mihomo_dashboard_start_no_profile">请先添加配置文件，再启动代理</string>
     <string name="mihomo_dashboard_stop_failed">停止代理失败</string>
     <string name="mihomo_mode_direct">直连</string>
@@ -826,6 +825,7 @@
     <string name="proxy_error_dialog_mode_title">模式：%1$s</string>
     <string name="proxy_error_dialog_occurred_at">时间：%1$s</string>
     <string name="proxy_error_dialog_service_log">启动日志</string>
+    <string name="proxy_start_failed_open_app">代理启动失败，请打开应用查看详情</string>
     <string name="proxy_error_dialog_title">代理启动失败</string>
     <string name="proxy_service_apply_file_not_saved">核心已应用新配置，但运行文件保存失败</string>
     <string name="proxy_service_apply_not_prepared">已保存，但未能应用到运行中的服务，服务未改动：%1$s</string>
@@ -874,6 +874,7 @@
     <string name="error_tun_root_required">ROOT 权限不可用，无法启动 TUN 模式</string>
     <string name="error_tun_start_failed">TUN 模式启动失败：%1$s</string>
     <string name="error_root_tun_unsupported">%1$s 不支持 ROOT TUN</string>
+    <string name="root_runtime_busy">ROOT 代理服务正忙，请稍后重试</string>
     <string name="root_foreign_owner_conflict">ROOT 代理服务正被 %1$s 占用，请先在 %1$s 中停止服务后重试。</string>
     <string name="settings_app_list_enhancement">应用名单增强</string>
     <string name="settings_app_list_enhancement_summary">按应用名单分流系统 DNS，并隔离缓存</string>
@@ -885,6 +886,8 @@
     <string name="settings_root_ebpf_bypass_direct_cidrs_summary">默认为中国地址列表，可在「资源管理」中调整</string>
     <string name="settings_root_ebpf_matcher">使用 eBPF 匹配器</string>
     <string name="settings_root_ebpf_matcher_summary">提升大应用清单性能，支持地址过滤</string>
+    <string name="settings_root_fake_icmp">启用 ICMP 劫持</string>
+    <string name="settings_root_fake_icmp_summary">拦截 ICMP 回显请求并模拟应答</string>
     <string name="settings_root_ipv6_disabler">禁用系统 IPv6</string>
     <string name="settings_root_ipv6_disabler_summary">防止 WebRTC 泄露 IPv6 地址</string>
     <string name="settings_root_required">获取 ROOT 权限失败</string>
@@ -978,7 +981,7 @@
     <string name="settings_ignored_interfaces">忽略接口设置</string>
     <string name="settings_ignored_interfaces_empty">尚未配置忽略接口</string>
     <string name="settings_ignored_interfaces_input">接口名称</string>
-    <string name="settings_ignored_interfaces_invalid">请使用 1–15 个字母、数字、_、. 或 -。+ 仅可出现一次且必须位于末尾。</string>
+    <string name="settings_ignored_interfaces_invalid">请输入 1–15 个 UTF-8 字节，不能包含空格、控制字符、斜杠、引号或反斜杠。使用 + 匹配前缀时，前面需要有名称。</string>
     <string name="settings_ignored_interfaces_none">未选择</string>
     <string name="settings_ignored_interfaces_selected">已选择：{interfaces}</string>
     <string name="settings_ignored_interfaces_summary">每项输入一个接口名称。在末尾添加 + 可匹配前缀，例如 wlan+。</string>
