@@ -121,10 +121,6 @@ android {
     }
 }
 
-tasks.named("preBuild") {
-    dependsOn(rootProject.tasks.named("updateResourceFileAssets"))
-}
-
 dependencies {
     // dexlib2 传递进来的 guava 31.1-android 带 CVE-2023-2976（临时目录权限）与 CVE-2020-8908，
     // 两者都在 33.x 里被移除/修掉；dexlib2 只用到 Immutable* 这类稳定 API，跨版本安全。
@@ -219,7 +215,9 @@ val updateAboutLibrariesJson = tasks.register<GenerateAboutLibrariesJsonTask>("u
     outputFile.set(aboutLibrariesJsonFile)
 }
 
-tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+tasks.named("preBuild") {
+    dependsOn(rootProject.tasks.named("updateResourceFileAssets"))
+    // Both lint and asset merging read the checked-in dependency manifest.
     mustRunAfter(updateAboutLibrariesJson)
     if (!aboutLibrariesJsonFile.asFile.exists()) {
         dependsOn(updateAboutLibrariesJson)
