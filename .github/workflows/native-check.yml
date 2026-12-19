@@ -84,6 +84,14 @@ jobs:
           fi
           echo "NATIVE_CLANG=$clang" >> "$GITHUB_ENV"
           "$clang" --version | head -n 1
+          # enhance 的 binder_bridge.cpp 在真实构建里用 max(29, minSdk) 的目标编译（tools/build.py），
+          # 拿 minSdk 的 clang 会因 binder_ndk 头判 API 不足报错。
+          clang29="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
+          if [ ! -x "$clang29" ]; then
+            echo "::error::NDK clang (API 29) not found: $clang29"
+            exit 1
+          fi
+          echo "NATIVE_CLANG_29=$clang29" >> "$GITHUB_ENV"
 
       # enhance 的 binder_bridge.cpp 吃 SDK aidl 生成的 NDK 头，runtime.cpp 吃构建期生成的
       # ae_build_identity.h；真实构建由 tools/build.py 生成这两样，这里照做。产物放
@@ -101,7 +109,8 @@ jobs:
           version_code="$(sed -n 's/^versionCode=//p' "$module/module/module.prop" | head -n 1)"
           version="$(sed -n 's/^version=//p' "$module/module/module.prop" | head -n 1)"
           {
-            printf '#define AE_MODULE_VERSION_CODE %s\n' "${version_code:-0}"
+            # 三个宏都是字符串（tools/build.py 用 json.dumps 写，runtime.cpp 按 %s 读）
+            printf '#define AE_MODULE_VERSION_CODE "%s"\n' "${version_code:-0}"
             printf '#define AE_MODULE_VERSION "%s"\n' "${version:-0}"
             printf '#define AE_MODULE_BUILD_ID "native-check"\n'
           } > "$out/ae_build_identity.h"
@@ -142,8 +151,8 @@ jobs:
           # include 根与真实构建一致：各 build task 都是 -I<模块源码根>（见 buildSrc 下
           # Build*Task.kt 的 commandLine）。hevtun 的 -D 值来自 BuildHevTunTask 的 APP_CFLAGS。
           run_clang() {
-            local name="$1" root="$2" std="$3"
-            shift 3
+            local compiler="$1" name="$2" root="$3" std="$4"
+            shift 4
             if [ ! -d "$root" ]; then
               echo "::warning::Module directory missing: $root"
               return 0
@@ -157,7 +166,7 @@ jobs:
             if [ "${#files[@]}" -eq 0 ]; then
               return 0
             fi
-            "$NATIVE_CLANG" -fsyntax-only "-std=$std" \
+            "$compiler" -fsyntax-only "-std=$std" \
               -Wall -Wextra -Wformat=2 -Wshadow -Wvla -Wcast-align \
               -Wno-unused-parameter -Wno-sign-compare -Wno-unused-variable \
               -I"$root" "$@" "${files[@]}" 2>> clang-diag.txt
@@ -165,22 +174,26 @@ jobs:
           }
 
           : > clang-diag.txt
-          run_clang asteriskd  asteriskd/src/main/native  c17
-          run_clang bpf2socks  bpf2socks/src/main/native  c17
-          run_clang bpfmatcher bpfmatcher/src/main/native c17
+          run_clang "$NATIVE_CLANG"    asteriskd  asteriskd/src/main/native  c17
+          run_clang "$NATIVE_CLANG"    bpf2socks  bpf2socks/src/main/native  c17
+          run_clang "$NATIVE_CLANG"    bpfmatcher bpfmatcher/src/main/native c17
           # include 集合同 enhance 的 tools/build.py：zygisk next 头在 third_party/zygisk-next，
-          # binder_bridge.cpp 还要 third_party/binder-ndk-cpp 与上一步生成的 AIDL 头。
+          # binder_bridge.cpp 还要 third_party/binder-ndk-cpp 与上一步生成的 AIDL 头；编译目标用
+          # API 29（同 build.py 的 max(29, minSdk)），否则 binder_ndk 头判 API 不足。
           gen_dir="${RUNNER_TEMP:-/tmp}/native-check-enhance"
-          run_clang enhance    enhance/src/main/module    c++17 \
+          run_clang "$NATIVE_CLANG_29" enhance    enhance/src/main/module    c++17 \
             -I"$gen_dir" -I"$gen_dir/include" \
             -Ienhance/src/main/module/third_party/zygisk-next \
             -Ienhance/src/main/module/third_party/binder-ndk-cpp
-          # hevtun 的 include 集合同 BuildHevTunTask 生成的 Android.mk 的 LOCAL_C_INCLUDES。
+          # hevtun 的 include 与宏集合同 BuildHevTunTask 生成的 Android.mk：LOCAL_C_INCLUDES
+          # 照抄，LOCAL_CFLAGS 取 FD_SET_DEFINED/SOCKLEN_T_DEFINED（关掉它自带的 fd_set 定义）
+          # 与 COMMIT_ID（build.mk 的 VERSION_CFLAGS）。
           # 它在真实构建前会 git apply 一批 patch（patchedSourceDir），这里扫的是 patch 前的
           # 上游源码，patch 补上的符号会表现为未声明 —— 属已知噪音。
           hev_root=hevtun/src/main/jni/hev-socks5-tunnel
-          run_clang hevtun     "$hev_root" c17 \
+          run_clang "$NATIVE_CLANG"    hevtun     "$hev_root" c17 \
             -DPKGNAME=engine/vpn/hevtun -DCLSNAME=HevTunNative \
+            -DFD_SET_DEFINED -DSOCKLEN_T_DEFINED -DCOMMIT_ID='"native-check"' \
             -I"$hev_root/src" -I"$hev_root/src/misc" -I"$hev_root/src/core/include" \
             -I"$hev_root/third-part/yaml/include" \
             -I"$hev_root/third-part/lwip/src/include" \
