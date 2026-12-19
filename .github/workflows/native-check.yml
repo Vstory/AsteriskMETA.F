@@ -176,7 +176,9 @@ jobs:
           : > clang-diag.txt
           run_clang "$NATIVE_CLANG"    asteriskd  asteriskd/src/main/native  c17
           run_clang "$NATIVE_CLANG"    bpf2socks  bpf2socks/src/main/native  c17
-          run_clang "$NATIVE_CLANG"    bpfmatcher bpfmatcher/src/main/native c17
+          # bpfmatcher/hevtun 的真实构建不钉 -std，吃 NDK clang 默认的 gnu17；换成严格 c17 会把
+          # hev-compiler.h 里 READ_ONCE/WRITE_ONCE 的 typeof 判成未声明函数。
+          run_clang "$NATIVE_CLANG"    bpfmatcher bpfmatcher/src/main/native gnu17
           # include 集合同 enhance 的 tools/build.py：zygisk next 头在 third_party/zygisk-next，
           # binder_bridge.cpp 还要 third_party/binder-ndk-cpp 与上一步生成的 AIDL 头；编译目标用
           # API 29（同 build.py 的 max(29, minSdk)），否则 binder_ndk 头判 API 不足。
@@ -191,7 +193,7 @@ jobs:
           # 它在真实构建前会 git apply 一批 patch（patchedSourceDir），这里扫的是 patch 前的
           # 上游源码，patch 补上的符号会表现为未声明 —— 属已知噪音。
           hev_root=hevtun/src/main/jni/hev-socks5-tunnel
-          run_clang "$NATIVE_CLANG"    hevtun     "$hev_root" c17 \
+          run_clang "$NATIVE_CLANG"    hevtun     "$hev_root" gnu17 \
             -DPKGNAME=engine/vpn/hevtun -DCLSNAME=HevTunNative \
             -DFD_SET_DEFINED -DSOCKLEN_T_DEFINED -DCOMMIT_ID='"native-check"' \
             -I"$hev_root/src" -I"$hev_root/src/misc" -I"$hev_root/src/core/include" \
