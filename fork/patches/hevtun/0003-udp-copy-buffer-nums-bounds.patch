@@ -1,0 +1,17 @@
+diff --git a/src/hev-config.c b/src/hev-config.c
+index 692dbdb..6ddb6a7 100644
+--- a/src/hev-config.c
++++ b/src/hev-config.c
+@@ -507,6 +507,12 @@ hev_config_parse_doc (yaml_document_t *doc)
+         tcp_buffer_size -= tcp_buffer_size % TCP_MSS;
+ 
+     /* Datagrams plus room for the socks5 header. */
++    /* Keep num in a range where (UDP_BUF_SIZE + 256) * num fits an int. */
++    if (udp_copy_buffer_nums < 1)
++        udp_copy_buffer_nums = 1;
++    else if (udp_copy_buffer_nums > 64)
++        udp_copy_buffer_nums = 64;
++
+     udp_buffer_size = (UDP_BUF_SIZE + 256) * udp_copy_buffer_nums;
+ 
+     if (tcp_buffer_size > udp_buffer_size)

@@ -61,13 +61,20 @@ val syncHevSocks5TunnelVersion = tasks.register<SyncGitSubmoduleVersionTask>("sy
     submodulePath.set(hevSocks5TunnelSubmoduleDir.asFile.relativeTo(rootProject.projectDir).invariantSeparatorsPath)
 }
 
+// 上游补丁与 fork/patches/hevtun 合并后再交给任务，文件名决定应用顺序。
+private val stageHevTunPatches = tasks.register<Sync>("stageHevTunPatches") {
+    from(layout.projectDirectory.dir("src/main/patches"))
+    from(rootProject.layout.projectDirectory.dir("fork/patches/hevtun"))
+    into(layout.buildDirectory.dir("fork-patches/hevtun"))
+}
+
 private val buildHevTunAssetTasks = ProjectConfig.SUPPORTED_ANDROID_ABIS.flatMap { abi ->
     hevTunArtifacts.map { artifact ->
         tasks.register<BuildHevTunTask>("buildHevTun${abi.capitalizedForTask()}${artifact.taskSuffix}") {
             description = "Build Hev TUN ${artifact.displayName} for Android $abi."
-            dependsOn(syncHevSocks5TunnelVersion)
+            dependsOn(syncHevSocks5TunnelVersion, stageHevTunPatches)
             sourceDirectory.set(hevSocks5TunnelSubmoduleDir)
-            patchDirectory.set(layout.projectDirectory.dir("src/main/patches"))
+            patchDirectory.set(stageHevTunPatches.flatMap { task -> task.destinationDirectory })
             outputFile.set(generatedJniLibsDir.map { directory ->
                 directory.file("$abi/${artifact.outputFileName}")
             })
