@@ -1,0 +1,326 @@
+name: Native Check
+
+# C/C++ 侧编译期校验。现有 CodeQL c-cpp 腿是 build-mode: none，不编译、拿不到编译器
+# 诊断；而 native 模块的真实构建（BuildAsteriskdTask 等）只在出包时才跑，其
+# -Wall -Wextra 的告警只落在日志里，既不收集也不计失败。这条流水把那些告警变成可
+# 检索的 SARIF，并补上 Clang Static Analyzer 与 cppcheck 的数据流检查。
+#
+# 不出包、不构建 .so：只做 -fsyntax-only 与源码级分析，因此不会因为构建链本身失败而
+# 整条腿挂掉（这个仓库的 release.yml 是 disabled，构建链没有常规验证途径）。
+
+on:
+  push:
+    branches: [main]
+    # 用 paths-ignore 而非 paths 白名单：同步上游时 submodule 指针变化的 diff 只有
+    # 目录级 gitlink，看不到内部的 .c 文件，正向白名单会漏掉最该跑的场景。
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+      - '.github/ISSUE_TEMPLATE/**'
+  workflow_dispatch:
+    inputs:
+      # 审计用：留空扫触发 ref 自身；传其他分支/commit 可审该份代码（如上游 upstream-mirror）。
+      scan_ref:
+        description: '要扫描的 ref，留空表示当前分支'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: native-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (native)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.scan_ref || github.ref }}
+          submodules: recursive
+
+      - name: Set up Android command-line tools
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          accept-android-sdk-licenses: false
+          packages: ""
+
+      - name: Install NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ndk_version="$(sed -n 's/^[[:space:]]*const val NDK_VERSION = "\([^"]\+\)".*/\1/p' buildSrc/src/main/kotlin/BuildConfig.kt | head -n 1)"
+          min_sdk="$(sed -n 's/^[[:space:]]*const val MIN_SDK = \([0-9]\+\).*/\1/p' buildSrc/src/main/kotlin/BuildConfig.kt | head -n 1)"
+          if [ -z "$ndk_version" ]; then
+            echo "::error::Unable to read ProjectConfig.NDK_VERSION from buildSrc/src/main/kotlin/BuildConfig.kt."
+            exit 1
+          fi
+          if [ -z "$min_sdk" ]; then
+            echo "::error::Unable to read ProjectConfig.MIN_SDK from buildSrc/src/main/kotlin/BuildConfig.kt."
+            exit 1
+          fi
+
+          android --no-metrics --sdk="$ANDROID_HOME" sdk install "ndk/$ndk_version"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk_version" >> "$GITHUB_ENV"
+          echo "NATIVE_MIN_SDK=$min_sdk" >> "$GITHUB_ENV"
+
+      - name: Resolve NDK clang
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 只跑 arm64：四个 ABI 的编译器诊断内容一致，多跑三遍不增加信息量。
+          clang="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${NATIVE_MIN_SDK}-clang"
+          if [ ! -x "$clang" ]; then
+            echo "::error::NDK clang not found: $clang"
+            exit 1
+          fi
+          echo "NATIVE_CLANG=$clang" >> "$GITHUB_ENV"
+          "$clang" --version | head -n 1
+
+      - name: Compile diagnostics (clang -fsyntax-only)
+        shell: bash
+        # 首跑以「收集到多少」为目标，不让个别模块的缺头噪音把整条流水判红。
+        continue-on-error: true
+        run: |
+          # GitHub 对 shell: bash 默认加 -e，clang 遇到编译错误必然返回非 0；不显式关掉
+          # 的话第一个失败模块就会终止整个脚本，后面的模块被静默跳过（首跑即此症状）。
+          set +e
+          set -uo pipefail
+
+          # include 根与真实构建一致：各 build task 都是 -I<模块源码根>（见 buildSrc 下
+          # Build*Task.kt 的 commandLine）。hevtun 的 -D 值来自 BuildHevTunTask 的 APP_CFLAGS。
+          run_clang() {
+            local name="$1" root="$2" std="$3"
+            shift 3
+            if [ ! -d "$root" ]; then
+              echo "::warning::Module directory missing: $root"
+              return 0
+            fi
+            local files=()
+            while IFS= read -r f; do files+=("$f"); done < <(
+              find "$root" -type f \( -name '*.c' -o -name '*.cpp' \) \
+                -not -path '*/build/*' -not -path '*/third-part/*' | sort
+            )
+            echo "== $name: ${#files[@]} files =="
+            if [ "${#files[@]}" -eq 0 ]; then
+              return 0
+            fi
+            "$NATIVE_CLANG" -fsyntax-only "-std=$std" \
+              -Wall -Wextra -Wformat=2 -Wshadow -Wvla -Wcast-align \
+              -Wno-unused-parameter -Wno-sign-compare -Wno-unused-variable \
+              -I"$root" "$@" "${files[@]}" 2>> clang-diag.txt
+            return 0
+          }
+
+          : > clang-diag.txt
+          run_clang asteriskd  asteriskd/src/main/native  c17
+          run_clang bpf2socks  bpf2socks/src/main/native  c17
+          run_clang bpfmatcher bpfmatcher/src/main/native c17
+          run_clang enhance    enhance/src/main/module    c++17
+          # hevtun 在真实构建前会先 git apply 一批 patch（BuildHevTunTask 的 patchedSourceDir），
+          # 这里扫的是 patch 前的上游源码，patch 补上的符号会表现为未声明 —— 属已知噪音。
+          run_clang hevtun     hevtun/src/main/jni/hev-socks5-tunnel c17 \
+            -DPKGNAME=engine/vpn/hevtun -DCLSNAME=HevTunNative
+
+          echo "diag lines: $(wc -l < clang-diag.txt)"
+          grep -c ': warning: ' clang-diag.txt || true
+          grep -c ': error: ' clang-diag.txt || true
+
+      - name: Convert clang diagnostics to SARIF
+        shell: bash
+        run: |
+          set -uo pipefail
+          python3 - <<'PY'
+          import json, re, os
+
+          DIAG = re.compile(
+              r'^(?P<file>[^:]+):(?P<line>\d+):(?P<col>\d+): '
+              r'(?P<sev>warning|error|fatal error|note): (?P<msg>.*?)'
+              r'(?: \[(?P<rule>-W[^\]]+)\])?$'
+          )
+          LEVEL = {"error": "error", "fatal error": "error", "warning": "warning", "note": "note"}
+
+          results, rules = [], {}
+          try:
+              with open("clang-diag.txt", encoding="utf-8", errors="replace") as fh:
+                  for raw in fh:
+                      m = DIAG.match(raw.rstrip("\n"))
+                      if not m:
+                          continue
+                      sev = m.group("sev")
+                      if sev == "note":
+                          continue          # note 是上下文，单独上报会淹没真正的告警
+                      path = m.group("file")
+                      # 只报仓库内文件：NDK 头文件与系统头的诊断不属于本仓
+                      if path.startswith("/") or "toolchains/llvm" in path:
+                          continue
+                      path = os.path.normpath(path)
+                      rule = m.group("rule") or f"clang-{sev.replace(' ', '-')}"
+                      rules.setdefault(rule, {"id": rule, "shortDescription": {"text": rule}})
+                      results.append({
+                          "ruleId": rule,
+                          "level": LEVEL.get(sev, "warning"),
+                          "message": {"text": m.group("msg").strip()},
+                          "locations": [{
+                              "physicalLocation": {
+                                  "artifactLocation": {"uri": path},
+                                  "region": {"startLine": int(m.group("line")),
+                                             "startColumn": int(m.group("col"))},
+                              }
+                          }],
+                      })
+          except OSError as exc:
+              print(f"::warning::clang-diag.txt unreadable: {exc}")
+
+          sarif = {
+              "version": "2.1.0",
+              "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+              "runs": [{
+                  "tool": {"driver": {"name": "clang", "rules": list(rules.values())}},
+                  "results": results,
+              }],
+          }
+          json.dump(sarif, open("clang.sarif", "w"))
+          print(f"clang findings: {len(results)}")
+          for r in results[:60]:
+              loc = r["locations"][0]["physicalLocation"]
+              print(f"  {r['ruleId']}  {loc['artifactLocation']['uri']}:{loc['region']['startLine']}  {r['message']['text'][:110]}")
+          if len(results) > 60:
+              print(f"  ... 另有 {len(results) - 60} 条")
+          PY
+
+      - name: Install cppcheck
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cppcheck
+          cppcheck --version
+
+      - name: cppcheck
+        shell: bash
+        # cppcheck 不需要完整编译，因此能覆盖 hevtun patch 前的源码；误报需人工筛，
+        # 同样不阻断。
+        continue-on-error: true
+        run: |
+          # 同 clang 步骤：GitHub 默认 -e 会让第一个有编译错误的模块终止整个循环。
+          set +e
+          set -uo pipefail
+          scan() {
+            local name="$1" root="$2"
+            if [ ! -d "$root" ]; then
+              echo "::warning::Module directory missing: $root"
+              return 0
+            fi
+            echo "== cppcheck $name =="
+            cppcheck \
+              --enable=warning,performance,portability \
+              --inconclusive --quiet \
+              --xml --xml-version=2 \
+              --suppress=missingIncludeSystem \
+              --suppress=unusedFunction \
+              --suppress=checkersReport \
+              -i "$root/third-part" \
+              -I "$root" \
+              "$root" 2> "cppcheck-$name.xml" || true
+            echo "  $(grep -c '<error ' "cppcheck-$name.xml" || true) findings"
+          }
+
+          scan asteriskd  asteriskd/src/main/native
+          scan bpf2socks  bpf2socks/src/main/native
+          scan bpfmatcher bpfmatcher/src/main/native
+          scan enhance    enhance/src/main/module
+          scan hevtun     hevtun/src/main/jni/hev-socks5-tunnel
+
+      - name: Convert cppcheck XML to SARIF
+        shell: bash
+        run: |
+          set -uo pipefail
+          python3 - <<'PY'
+          import glob, json, os
+          import xml.etree.ElementTree as ET
+
+          LEVEL = {"error": "error", "warning": "warning", "style": "note",
+                   "performance": "note", "portability": "note", "information": "note"}
+
+          results, rules, seen = [], {}, set()
+          for xml_path in sorted(glob.glob("cppcheck-*.xml")):
+              try:
+                  tree = ET.parse(xml_path)
+              except ET.ParseError as exc:
+                  print(f"::warning::{xml_path} 解析失败: {exc}")
+                  continue
+              for err in tree.iter("error"):
+                  rid = err.get("id", "cppcheck")
+                  msg = err.get("msg", "")
+                  verbose = err.get("verbose") or msg
+                  loc = err.find("location")
+                  if loc is None:
+                      continue
+                  path = loc.get("file", "")
+                  if not path:
+                      continue
+                  path = os.path.normpath(path)
+                  line = int(loc.get("line", "1") or 1)
+                  key = (rid, path, line, msg)
+                  if key in seen:
+                      continue
+                  seen.add(key)
+                  rules.setdefault(rid, {"id": rid, "shortDescription": {"text": msg or rid}})
+                  results.append({
+                      "ruleId": rid,
+                      "level": LEVEL.get(err.get("severity", ""), "warning"),
+                      "message": {"text": verbose},
+                      "locations": [{
+                          "physicalLocation": {
+                              "artifactLocation": {"uri": path},
+                              "region": {"startLine": line},
+                          }
+                      }],
+                  })
+
+          sarif = {
+              "version": "2.1.0",
+              "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+              "runs": [{
+                  "tool": {"driver": {"name": "cppcheck", "rules": list(rules.values())}},
+                  "results": results,
+              }],
+          }
+          json.dump(sarif, open("cppcheck.sarif", "w"))
+          print(f"cppcheck findings: {len(results)}")
+          for r in results[:60]:
+              loc = r["locations"][0]["physicalLocation"]
+              print(f"  {r['ruleId']}  {loc['artifactLocation']['uri']}:{loc['region']['startLine']}")
+          if len(results) > 60:
+              print(f"  ... 另有 {len(results) - 60} 条")
+          PY
+
+      - name: Upload SARIF (clang)
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        with:
+          sarif_file: clang.sarif
+          category: native-clang
+
+      - name: Upload SARIF (cppcheck)
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        with:
+          sarif_file: cppcheck.sarif
+          category: native-cppcheck
+
+      # artifact 名必须带 run_number：upload-artifact 拒绝同名 artifact（不是覆盖）。
+      - name: Keep raw output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-check-raw-${{ github.run_number }}
+          path: |
+            clang-diag.txt
+            cppcheck-*.xml
+          if-no-files-found: warn
