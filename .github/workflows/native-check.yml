@@ -85,6 +85,50 @@ jobs:
           echo "NATIVE_CLANG=$clang" >> "$GITHUB_ENV"
           "$clang" --version | head -n 1
 
+      # enhance 的 binder_bridge.cpp 吃 SDK aidl 生成的 NDK 头，runtime.cpp 吃构建期生成的
+      # ae_build_identity.h；真实构建由 tools/build.py 生成这两样，这里照做。产物放
+      # RUNNER_TEMP：绝对路径不会进 SARIF（只上报仓库内相对路径的诊断）。
+      - name: Generate enhance headers
+        shell: bash
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          module=enhance/src/main/module
+          out="${RUNNER_TEMP:-/tmp}/native-check-enhance"
+          rm -rf "$out"
+          mkdir -p "$out/include" "$out/src"
+
+          version_code="$(sed -n 's/^versionCode=//p' "$module/module/module.prop" | head -n 1)"
+          version="$(sed -n 's/^version=//p' "$module/module/module.prop" | head -n 1)"
+          {
+            printf '#define AE_MODULE_VERSION_CODE %s\n' "${version_code:-0}"
+            printf '#define AE_MODULE_VERSION "%s"\n' "${version:-0}"
+            printf '#define AE_MODULE_BUILD_ID "native-check"\n'
+          } > "$out/ae_build_identity.h"
+
+          # build-tools 版本跟着 tools/build.py 走，避免两处各钉一份
+          build_tools="$(sed -n 's|.*build-tools/\([0-9.]*\).*|\1|p' "$module/tools/build.py" | head -n 1)"
+          aidl="$ANDROID_HOME/build-tools/${build_tools:-37.0.0}/aidl"
+          if [ ! -x "$aidl" ]; then
+            sdkmanager="$(command -v sdkmanager || true)"
+            [ -n "$sdkmanager" ] || sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+            if [ -x "$sdkmanager" ]; then
+              yes | "$sdkmanager" "build-tools;${build_tools:-37.0.0}" > /dev/null 2>&1 || true
+            fi
+          fi
+          if [ -x "$aidl" ]; then
+            "$aidl" --lang=ndk --structured --version=1 \
+              --hash="$(cat "$module/third_party/aosp-dnsresolver-v1/.hash")" \
+              --min_sdk_version=29 \
+              -I "$module/third_party/aosp-dnsresolver-v1" \
+              -o "$out/src" -h "$out/include" \
+              "$module/third_party/aosp-dnsresolver-v1/android/net/IDnsResolver.aidl" \
+              "$module/third_party/aosp-dnsresolver-v1/android/net/ResolverParamsParcel.aidl" \
+              "$module/third_party/aosp-dnsresolver-v1/android/net/metrics/INetdEventListener.aidl"
+          else
+            echo "::warning::aidl unavailable; binder_bridge.cpp will report missing generated headers"
+          fi
+
       - name: Compile diagnostics (clang -fsyntax-only)
         shell: bash
         # 首跑以「收集到多少」为目标，不让个别模块的缺头噪音把整条流水判红。
@@ -124,11 +168,24 @@ jobs:
           run_clang asteriskd  asteriskd/src/main/native  c17
           run_clang bpf2socks  bpf2socks/src/main/native  c17
           run_clang bpfmatcher bpfmatcher/src/main/native c17
-          run_clang enhance    enhance/src/main/module    c++17
-          # hevtun 在真实构建前会先 git apply 一批 patch（BuildHevTunTask 的 patchedSourceDir），
-          # 这里扫的是 patch 前的上游源码，patch 补上的符号会表现为未声明 —— 属已知噪音。
-          run_clang hevtun     hevtun/src/main/jni/hev-socks5-tunnel c17 \
-            -DPKGNAME=engine/vpn/hevtun -DCLSNAME=HevTunNative
+          # include 集合同 enhance 的 tools/build.py：zygisk next 头在 third_party/zygisk-next，
+          # binder_bridge.cpp 还要 third_party/binder-ndk-cpp 与上一步生成的 AIDL 头。
+          gen_dir="${RUNNER_TEMP:-/tmp}/native-check-enhance"
+          run_clang enhance    enhance/src/main/module    c++17 \
+            -I"$gen_dir" -I"$gen_dir/include" \
+            -Ienhance/src/main/module/third_party/zygisk-next \
+            -Ienhance/src/main/module/third_party/binder-ndk-cpp
+          # hevtun 的 include 集合同 BuildHevTunTask 生成的 Android.mk 的 LOCAL_C_INCLUDES。
+          # 它在真实构建前会 git apply 一批 patch（patchedSourceDir），这里扫的是 patch 前的
+          # 上游源码，patch 补上的符号会表现为未声明 —— 属已知噪音。
+          hev_root=hevtun/src/main/jni/hev-socks5-tunnel
+          run_clang hevtun     "$hev_root" c17 \
+            -DPKGNAME=engine/vpn/hevtun -DCLSNAME=HevTunNative \
+            -I"$hev_root/src" -I"$hev_root/src/misc" -I"$hev_root/src/core/include" \
+            -I"$hev_root/third-part/yaml/include" \
+            -I"$hev_root/third-part/lwip/src/include" \
+            -I"$hev_root/third-part/lwip/src/ports/include" \
+            -I"$hev_root/third-part/hev-task-system/include"
 
           echo "diag lines: $(wc -l < clang-diag.txt)"
           grep -c ': warning: ' clang-diag.txt || true
