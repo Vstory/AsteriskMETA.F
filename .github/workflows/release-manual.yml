@@ -11,6 +11,8 @@
 #     ④ versionCode 用 git 提交数；versionName 由 CI 注入 <版本>+ci-<core>.<短号>
 #     ⑤ 加产物门禁（包名/显示名/启动类/单 ABI/核心 so/版本号/签名指纹/签名方案）与命名自检
 #     ⑥ 加「同 ref 重复触发取消旧构建 + 清掉被取消 run 留下的空壳页」
+#     ⑦ 显示身份（桌面名 / 关于页 / VPN 会话名）由 .github/fork_edits 脚本注入工作区，
+#        源码与上游逐字一致；产品名/User-Agent 保持上游 AsteriskMETA
 # ══════════════════════════════════════════════════════════════════════════════
 # ── action 引用（规则：工程域/脚本编写规则流程.md §CI 工作流）──
 #   uses 一律钉完整 40 位 SHA；升级前按规程核对「最新」与「安全」两件事 —— 构建绿不等于安全。
@@ -45,7 +47,10 @@ env:
   # 产物门禁：包名 / 显示名 / 启动类 / 固定密钥的证书指纹（SHA-256 大写无冒号）
   #   启动类钉的是 activity-alias（manifest 里带 MAIN/LAUNCHER 的是它），不是 targetActivity
   EXPECT_PACKAGE: org.asterisk.zcc.ameta
+  #   EXPECT_LABEL 是产物名前缀（保持上游 AsteriskMETA）；EXPECT_APP_LABEL 是 APK 里的
+  #   application-label —— 由 .github/fork_edits 脚本注入的 fork 显示名
   EXPECT_LABEL: AsteriskMETA
+  EXPECT_APP_LABEL: AsteriskMETA.F
   EXPECT_ACTIVITY: app.ui.LauncherActivityAlias
   EXPECT_ACTIVITY_TARGET: app.MainActivity
   EXPECTED_CERT_SHA256: '8D1B6022D3E3BB837A3BA1870E0EEAC8650F9470B8287EDF549DACEC9E9E2A64'
@@ -183,6 +188,11 @@ jobs:
             ~/.gradle/wrapper
           key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', 'gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: gradle-${{ runner.os }}-
+
+      # fork 显示身份（桌面名 / 关于页 / VPN 会话名）只在工作区改写，源码与上游逐字一致。
+      #   锚点漂移或残留校验不过会直接失败 —— 不留「改成功但没改到」的静默构建。
+      - name: Inject fork display identity
+        run: python3 .github/fork_edits/scripts/ci-fork-identity.py
 
       - name: Compute build info
         id: info
@@ -380,8 +390,8 @@ jobs:
             printf '%s' "$PKG_LINE" | grep -Fq "name='${EXPECT_PACKAGE}'" \
               || { echo "::error::$NAME 包名不是 ${EXPECT_PACKAGE}：$PKG_LINE"; exit 1; }
             LABEL_LINE="$(printf '%s' "$BADGING" | grep -m1 "^application-label:" || true)"
-            printf '%s' "$LABEL_LINE" | grep -Fq "'${EXPECT_LABEL}'" \
-              || { echo "::error::$NAME 显示名不是 ${EXPECT_LABEL}：${LABEL_LINE:-未读到}"; exit 1; }
+            printf '%s' "$LABEL_LINE" | grep -Fq "'${EXPECT_APP_LABEL}'" \
+              || { echo "::error::$NAME 显示名不是 ${EXPECT_APP_LABEL}：${LABEL_LINE:-未读到}"; exit 1; }
             # manifest 里带 MAIN/LAUNCHER 的是 activity-alias（app.ui.LauncherActivityAlias），
             #   targetActivity 是 app.MainActivity。badging 里没有 launchable-activity 可依 ——
             #   aapt2 37 只认 <activity>，对 activity-alias 不报（上游 v1.3.5 的包同样没这行），
@@ -425,7 +435,7 @@ jobs:
           )"
             printf '%s' "$LAUNCH" | grep -Fq "activity-alias ${EXPECT_ACTIVITY} ${EXPECT_ACTIVITY_TARGET}" \
               || { echo "::error::$NAME 启动类不符合预期（期望 activity-alias ${EXPECT_ACTIVITY} -> ${EXPECT_ACTIVITY_TARGET}，实际：${LAUNCH}）"; exit 1; }
-            echo "  ✅ 包名 ${EXPECT_PACKAGE} / 显示名 ${EXPECT_LABEL} / 启动类 ${EXPECT_ACTIVITY}"
+            echo "  ✅ 包名 ${EXPECT_PACKAGE} / 显示名 ${EXPECT_APP_LABEL} / 启动类 ${EXPECT_ACTIVITY}"
 
             # ② ABI 构成：单 ABI 包的 native-code 必须恰为该 ABI；universal 包必须含全部 4 个 ABI
             NC="$(printf '%s' "$BADGING" | grep -m1 "^native-code:" || true)"
