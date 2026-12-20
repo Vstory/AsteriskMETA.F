@@ -8,7 +8,7 @@
 #     ② 签名 secret 换成与其它项目统一的一组：KEY_BASE64 / SIGNING_KEY_ALIAS /
 #        SIGNING_STORE_PASSWORD / SIGNING_KEY_PASSWORD（见 tokens/Signing/）
 #     ③ action 一律钉完整 40 位 SHA，禁 @vN / @main
-#     ④ versionCode 仍用 git 提交数、versionName 不加构建元数据段
+#     ④ versionCode 用 git 提交数；versionName 由 CI 注入 <版本>+ci-<core>.<短号>
 #     ⑤ 加产物门禁（包名/显示名/启动类/单 ABI/核心 so/版本号/签名指纹/签名方案）与命名自检
 #     ⑥ 加「同 ref 重复触发取消旧构建 + 清掉被取消 run 留下的空壳页」
 # ══════════════════════════════════════════════════════════════════════════════
@@ -197,9 +197,14 @@ jobs:
       #
       # 命名：AsteriskMETA_<版本>.<code>_<年月日-时分>_ci-<core>-<abi>_<短号>.apk
       #   versionCode 用 git 提交数（与上游口径一致）
+      #   真机显示的 versionName 另加 CI 段：<版本>+ci-<core>.<短号>（对齐 Kelivo.F 的
+      #   +ci-<变体>.<短号>）。Android 的 versionName 仅供展示、系统不解析（升降级只看
+      #   versionCode），故 CI 段只 sed 进 runner 工作区的常量，源码保持与上游逐字一致；
+      #   它不进产物名/tag。
       - name: Resolve names
         id: target
         env:
+          CORE: ${{ matrix.core }}
           TS: ${{ steps.info.outputs.ts }}
           SHORT: ${{ steps.info.outputs.short }}
         run: |
@@ -211,8 +216,18 @@ jobs:
             ""|*[!A-Za-z0-9._-]*) echo "::error::版本名含非法字符：'$VER'"; exit 1 ;;
           esac
 
+          case "$CORE" in
+            mihomo|meow) ;;
+            *) echo "::error::未知 core='$CORE'"; exit 1 ;;
+          esac
+
           CODE="$(git rev-list --count HEAD)"
           [ -n "$CODE" ] || { echo "::error::读不到 git 提交数"; exit 1; }
+
+          CI_VN="${VER}+ci-${CORE}.${SHORT}"
+          sed -Ei "s|^(    const val VERSION_NAME = \")[^\"]*(\")\$|\1${CI_VN}\2|" "$VERSION_FILE"
+          grep -qF "const val VERSION_NAME = \"${CI_VN}\"" "$VERSION_FILE" \
+            || { echo "::error::CI versionName 注入失败（$VERSION_FILE）"; exit 1; }
 
           # 年份压成两位：20261214-0200 → 261214-0200；页面按 tag 名排序，故拆成 yymmdd.hhmm
           STAMP="${TS:2:6}-${TS##*-}"
@@ -222,10 +237,10 @@ jobs:
             echo "name=$TAG"
             echo "prerelease=true"
           } >> "$GITHUB_OUTPUT"
-          for kv in "VER=$VER" "CODE=$CODE" "STAMP=$STAMP" "SHORT=$SHORT"; do
+          for kv in "VER=$VER" "CI_VN=$CI_VN" "CODE=$CODE" "STAMP=$STAMP" "SHORT=$SHORT"; do
             echo "$kv" >> "$GITHUB_ENV"
           done
-          echo "tag=$TAG versionName=$VER versionCode=$CODE"
+          echo "tag=$TAG versionName=$CI_VN versionCode=$CODE"
 
       # 签名：从 secrets 解码**固定密钥**（各项目共用同一把，见 tokens/Signing/）。
       #   ⚠️ secret 一律经 env 传入、run 里只引用变量名 —— 不把 ${{ secrets.X }} 写进正文：
@@ -437,9 +452,9 @@ jobs:
             # ④ 版本号与源码一致
             printf '%s' "$PKG_LINE" | grep -Fq "versionCode='${CODE}'" \
               || { echo "::error::$NAME 的 versionCode 与 git 提交数不符（期望 ${CODE}）：$PKG_LINE"; exit 1; }
-            printf '%s' "$PKG_LINE" | grep -Fq "versionName='${VER}'" \
-              || { echo "::error::$NAME 的 versionName 与源码不符（期望 ${VER}）：$PKG_LINE"; exit 1; }
-            echo "  ✅ 版本号与源码一致：${VER}(${CODE})"
+            printf '%s' "$PKG_LINE" | grep -Fq "versionName='${CI_VN}'" \
+              || { echo "::error::$NAME 的 versionName 与 CI 注入值不符（期望 ${CI_VN}）：$PKG_LINE"; exit 1; }
+            echo "  ✅ 版本号与 CI 注入一致：${CI_VN}(${CODE})"
 
             # ⑤ release 变体不得带 debuggable
             DBG="$(printf '%s' "$BADGING" | grep -c "^application-debuggable$" || true)"
