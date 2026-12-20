@@ -186,11 +186,15 @@ jobs:
 
       - name: Compute build info
         id: info
+        env:
+          # 分钟级时间戳必须 run 级统一：矩阵里两个 core 各自取本机时间会跨分钟，
+          #   产物名的时间段一旦不同，Publish 反推的 STAMP 就只对上一半（漏包）
+          RUN_STARTED_AT: ${{ github.run_started_at }}
         run: |
           set -euo pipefail
           echo "short=${GITHUB_SHA:0:8}" >> "$GITHUB_OUTPUT"
           echo "commit=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-          echo "ts=$(TZ=Asia/Shanghai date +%Y%m%d-%H%M)" >> "$GITHUB_OUTPUT"
+          echo "ts=$(TZ=Asia/Shanghai date -d "$RUN_STARTED_AT" +%Y%m%d-%H%M)" >> "$GITHUB_OUTPUT"
 
       # tag / 页面名 / 产物名集中一次算出：产物名被三处引用（重命名 / 自检正则 / 发布），
       #   任一处漏改都是静默错 ⇒ 只能有一个来源。也刻意放在编译之前 —— 解析失败只花几秒。
@@ -301,11 +305,16 @@ jobs:
             aligned="$RUNNER_TEMP/${base}-aligned.apk"
             signed="signed-apks/${base}-signed.apk"
             "$zipalign" -p -f 4 "$apk" "$aligned"
+            # 方案开关写死：只留 v2+v3。不写就吃 apksigner 默认值（minSdk 26 时当前恰好不开 v1），
+            #   默认值随 build-tools / minSdk 变，v1 会无声无息回来
             "$apksigner" sign \
               --ks "$KS" \
               --ks-pass env:STORE_PASSWORD \
               --ks-key-alias "$KEY_ALIAS" \
               --key-pass env:KEY_PASSWORD \
+              --v1-signing-enabled false \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
               --out "$signed" \
               "$aligned"
             "$apksigner" verify "$signed" >/dev/null
@@ -478,13 +487,15 @@ jobs:
             fi
             echo "  ✅ 签名指纹与固定密钥一致"
 
-            # ⑦ 签名方案 v2+v3（minSdk 26 ⇒ 不断言 v1；带 --min-sdk-version 24 才能如实上报 v2）
+            # ⑦ 签名方案 v2+v3，且 v1 必须关（带 --min-sdk-version 24 才能如实上报 v2）
             VERBOSE="$("$APKSIGNER" verify --verbose --min-sdk-version 24 "$APK" 2>&1 || true)"
             for scheme in v2 v3; do
               printf '%s' "$VERBOSE" | grep -qE "Verified using ${scheme} scheme.*: true" \
                 || { echo "::error::$NAME 未启用 ${scheme} 签名方案"; printf '%s\n' "$VERBOSE"; exit 1; }
             done
-            echo "  ✅ 签名方案含 v2+v3"
+            printf '%s' "$VERBOSE" | grep -Fq 'Verified using v1 scheme (JAR signing): false' \
+              || { echo "::error::$NAME 仍带 v1 签名方案（只允许 v2+v3）"; printf '%s\n' "$VERBOSE"; exit 1; }
+            echo "  ✅ 签名方案只有 v2+v3（v1 关闭）"
           done
 
       # artifact 名必须带 run_number：upload-artifact 拒绝同名 artifact（不是覆盖），而
@@ -528,8 +539,8 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # tag 与产物名必须同源：build / publish 是两个 job，各自取一次「当前时间」会跨分钟，
-          #   故一律从**实际产物名**反推，不重算时间戳。
+          # tag 与产物名必须同源：一律从**实际产物名**反推，不重算时间戳
+          #   （build 侧的时间戳已统一取 run_started_at，两个 core 不会再差一分钟）
           #   AsteriskMETA_<ver>.<code>_<yymmdd-hhmm>_ci-<core>-<abi>_<short>.apk
           FIRST="$(find dist -name '*.apk' | sort | head -1)"
           STEM="$(basename "$FIRST" .apk)"
@@ -557,8 +568,11 @@ jobs:
           for core in mihomo meow; do
             for abi in arm64-v8a armeabi-v7a x86_64 x86 universal; do
               f="dist/${EXPECT_LABEL}_${VC}_${STAMP}_ci-${core}-${abi}_${SHORT}.apk"
-              [ -f "$f" ] || { echo "::warning::缺 ${core}/${abi}"; continue; }
+              [ -f "$f" ] || { echo "::error::缺 ${core}/${abi}（$f）"; exit 1; }
               gh release upload "$TAG" "$f" --clobber
             done
           done
-          echo "已发布：https://github.com/${REPO}/releases/tag/${TAG}"
+          # 页面上必须刚好 10 个资产：漏一个也算失败，别让「绿的 run + 缺包的页」流出去
+          n="$(gh release view "$TAG" --json assets --jq '.assets | length')"
+          [ "$n" -eq 10 ] || { echo "::error::页面 ${TAG} 资产数 ${n} ≠ 10"; exit 1; }
+          echo "已发布（${n} 个资产）：https://github.com/${REPO}/releases/tag/${TAG}"
