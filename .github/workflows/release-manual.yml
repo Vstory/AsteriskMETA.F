@@ -32,6 +32,7 @@ concurrency:
 
 permissions:
   contents: write   # 发布 Release 需要写权限
+  actions: write    # 读 runs/artifacts 并删掉被取消旧 run 的 artifacts
 
 env:
   # 版本号来源：versionName 是这里的常量（sed 取第一处 VERSION_NAME）
@@ -108,6 +109,29 @@ jobs:
               echo "清理被取消构建留下的空壳页：${tag}（构建结论：${runs}）"
               gh release delete "$tag" --cleanup-tag --yes \
                 || { echo "::warning::清理 ${tag} 失败（需要 contents: write）"; }
+            done
+
+      # 取消只终止进程：被取消的旧 run 已传上去的 Actions artifacts（apk-*）会一直挂到过期。
+      #   新 run 开工时顺手删掉（只扫最近 20 个 cancelled run，与空壳页扫除同窗口）；run 记录
+      #   与日志不动。只在 mihomo 腿跑，避免两个 matrix job 同时删同一批。
+      - name: Purge cancelled run artifacts
+        if: matrix.core == 'mihomo'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${REPO}/actions/workflows/release-manual.yml/runs?status=cancelled&per_page=20" \
+            --jq '.workflow_runs[].id' \
+          | while read -r run_id; do
+              ids="$(gh api "repos/${REPO}/actions/runs/${run_id}/artifacts" --jq '.artifacts[].id' 2>/dev/null || true)"
+              for aid in $ids; do
+                if gh api -X DELETE "repos/${REPO}/actions/artifacts/${aid}" >/dev/null 2>&1; then
+                  echo "已清理 run ${run_id} 的 artifact ${aid}"
+                else
+                  echo "::warning::清理 run ${run_id} 的 artifact ${aid} 失败"
+                fi
+              done
             done
 
       - name: Set up JDK
