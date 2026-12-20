@@ -20,7 +20,7 @@ python3 .github/fork_edits/scripts/ci-fork-identity.py --dry-run  # 只验锚点
 ## 刻意不动
 
 - HTTP `User-Agent`：`ProjectInfo.PROJECT_NAME` 保持上游 `AsteriskMETA`，只换关于页的引用。
-- 产物名与 release 资产名：仍以 `EXPECT_LABEL=AsteriskMETA` 为前缀；APK 里 `application-label` 的期望值另设在 `EXPECT_APP_LABEL=AsteriskMETA.F`。
+- 产物名与 release 资产名：前缀 `EXPECT_LABEL=AsteriskMETA.F`，与 APK 里 `application-label` 的期望值 `EXPECT_APP_LABEL` 同值；release tag 仍是 `v<版本>-r<yymmdd>.<hhmm>.<短号>`（不含应用名）。
 - 包名 `org.asterisk.zcc.ameta`、versionName 注入、签名。
 
 ## 锚点漂移

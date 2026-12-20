@@ -47,9 +47,9 @@ env:
   # 产物门禁：包名 / 显示名 / 启动类 / 固定密钥的证书指纹（SHA-256 大写无冒号）
   #   启动类钉的是 activity-alias（manifest 里带 MAIN/LAUNCHER 的是它），不是 targetActivity
   EXPECT_PACKAGE: org.asterisk.zcc.ameta
-  #   EXPECT_LABEL 是产物名前缀（保持上游 AsteriskMETA）；EXPECT_APP_LABEL 是 APK 里的
-  #   application-label —— 由 .github/fork_edits 脚本注入的 fork 显示名
-  EXPECT_LABEL: AsteriskMETA
+  #   EXPECT_LABEL 是产物名前缀、EXPECT_APP_LABEL 是 APK 里的 application-label ——
+  #   两者都跟 .github/fork_edits 注入的 fork 显示名一致
+  EXPECT_LABEL: AsteriskMETA.F
   EXPECT_APP_LABEL: AsteriskMETA.F
   EXPECT_ACTIVITY: app.ui.LauncherActivityAlias
   EXPECT_ACTIVITY_TARGET: app.MainActivity
@@ -197,19 +197,27 @@ jobs:
       - name: Compute build info
         id: info
         env:
-          # 分钟级时间戳必须 run 级统一：矩阵里两个 core 各自取本机时间会跨分钟，
-          #   产物名的时间段一旦不同，Publish 反推的 STAMP 就只对上一半（漏包）
-          RUN_STARTED_AT: ${{ github.run_started_at }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # 分钟级时间戳必须 run 级统一：矩阵里两个 core 各自取本机时间会跨分钟，
+          #   产物名的时间段一旦不同，Publish 反推的 STAMP 就只对上一半（漏包）
+          # ⚠️ 不能用 ${{ github.run_started_at }}：它不是合法的 github context 属性，
+          #   渲染成空串，date -d '' 静默给出 00:00（r261220.0000）。改从 runs API 取
+          #   本次 attempt 的开始时间；API 读失败就直接失败，绝不回退本机时钟。
+          STARTED_AT="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}" --jq .run_started_at)"
+          [ -n "$STARTED_AT" ] || {
+            echo "::error::取不到本次运行的开始时间（run ${GITHUB_RUN_ID} attempt ${GITHUB_RUN_ATTEMPT}）"
+            exit 1
+          }
           echo "short=${GITHUB_SHA:0:8}" >> "$GITHUB_OUTPUT"
           echo "commit=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-          echo "ts=$(TZ=Asia/Shanghai date -d "$RUN_STARTED_AT" +%Y%m%d-%H%M)" >> "$GITHUB_OUTPUT"
+          echo "ts=$(TZ=Asia/Shanghai date -d "$STARTED_AT" +%Y%m%d-%H%M)" >> "$GITHUB_OUTPUT"
 
       # tag / 页面名 / 产物名集中一次算出：产物名被三处引用（重命名 / 自检正则 / 发布），
       #   任一处漏改都是静默错 ⇒ 只能有一个来源。也刻意放在编译之前 —— 解析失败只花几秒。
       #
-      # 命名：AsteriskMETA_<版本>.<code>_<年月日-时分>_ci-<core>-<abi>_<短号>.apk
+      # 命名：AsteriskMETA.F_<版本>.<code>_<年月日-时分>_ci-<core>-<abi>_<短号>.apk
       #   versionCode 用 git 提交数（与上游口径一致）
       #   真机显示的 versionName 另加 CI 段：<版本>+ci-<core>.<短号>（对齐 Kelivo.F 的
       #   +ci-<变体>.<短号>）。Android 的 versionName 仅供展示、系统不解析（升降级只看
@@ -551,7 +559,7 @@ jobs:
           set -euo pipefail
           # tag 与产物名必须同源：一律从**实际产物名**反推，不重算时间戳
           #   （build 侧的时间戳已统一取 run_started_at，两个 core 不会再差一分钟）
-          #   AsteriskMETA_<ver>.<code>_<yymmdd-hhmm>_ci-<core>-<abi>_<short>.apk
+          #   AsteriskMETA.F_<ver>.<code>_<yymmdd-hhmm>_ci-<core>-<abi>_<short>.apk
           FIRST="$(find dist -name '*.apk' | sort | head -1)"
           STEM="$(basename "$FIRST" .apk)"
           STEM="${STEM#${EXPECT_LABEL}_}"
