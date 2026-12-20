@@ -359,10 +359,48 @@ jobs:
             printf '%s' "$LABEL_LINE" | grep -Fq "'${EXPECT_LABEL}'" \
               || { echo "::error::$NAME 显示名不是 ${EXPECT_LABEL}：${LABEL_LINE:-未读到}"; exit 1; }
             # manifest 里带 MAIN/LAUNCHER 的是 activity-alias（app.ui.LauncherActivityAlias），
-            #   targetActivity 是 app.MainActivity；aapt2 各版本对 badging 上报的可能是二者之一，
-            #   故两个都认 —— 任一个都说明入口没跑偏
-            printf '%s' "$BADGING" | grep -Eq "launchable-activity: name='(${EXPECT_ACTIVITY}|${EXPECT_ACTIVITY_TARGET})'" \
-              || { echo "::error::$NAME 启动类既不是 ${EXPECT_ACTIVITY} 也不是 ${EXPECT_ACTIVITY_TARGET}"; exit 1; }
+            #   targetActivity 是 app.MainActivity。badging 里没有 launchable-activity 可依 ——
+            #   aapt2 37 只认 <activity>，对 activity-alias 不报（上游 v1.3.5 的包同样没这行），
+            #   故回到 manifest 本身：xmltree 里挑带 MAIN+LAUNCHER 的组件，比对 name 与 targetActivity
+            TREE="$("$AAPT2" dump xmltree --file AndroidManifest.xml "$APK" 2>/dev/null || true)"
+            [ -n "$TREE" ] || { echo "::error::$NAME 读不到 AndroidManifest.xml 的 xmltree"; exit 1; }
+            LAUNCH="$(TREE="$TREE" python3 - <<'PY'
+          import os, re
+          lines = os.environ.get("TREE", "").splitlines()
+          ind = lambda s: len(s) - len(s.lstrip())
+          out, i = [], 0
+          while i < len(lines):
+              m = re.match(r'^(\s*)E: (activity-alias|activity)\b', lines[i])
+              if not m:
+                  i += 1
+                  continue
+              base = ind(lines[i])
+              comp = tgt = None
+              main = launcher = False
+              j = i + 1
+              while j < len(lines) and (not lines[j].strip() or ind(lines[j]) > base):
+                  s = lines[j]
+                  mn = re.search(r':name\(0x01010003\)="([^"]*)"', s)
+                  if mn:
+                      v = mn.group(1)
+                      if ind(s) == base + 2 and comp is None:
+                          comp = v
+                      elif v == "android.intent.action.MAIN":
+                          main = True
+                      elif v == "android.intent.category.LAUNCHER":
+                          launcher = True
+                  mt = re.search(r':targetActivity\(0x01010202\)="([^"]*)"', s)
+                  if mt:
+                      tgt = mt.group(1)
+                  j += 1
+              if comp and main and launcher:
+                  out.append(" ".join(x for x in (m.group(2), comp, tgt) if x))
+              i = j
+          print(";".join(out) or "未找到带 MAIN/LAUNCHER 的组件")
+          PY
+          )"
+            printf '%s' "$LAUNCH" | grep -Fq "activity-alias ${EXPECT_ACTIVITY} ${EXPECT_ACTIVITY_TARGET}" \
+              || { echo "::error::$NAME 启动类不符合预期（期望 activity-alias ${EXPECT_ACTIVITY} -> ${EXPECT_ACTIVITY_TARGET}，实际：${LAUNCH}）"; exit 1; }
             echo "  ✅ 包名 ${EXPECT_PACKAGE} / 显示名 ${EXPECT_LABEL} / 启动类 ${EXPECT_ACTIVITY}"
 
             # ② ABI 构成：单 ABI 包的 native-code 必须恰为该 ABI；universal 包必须含全部 4 个 ABI
@@ -379,17 +417,21 @@ jobs:
               echo "  ✅ 单 ABI：${ABI}"
             fi
 
-            # ③ 核心 so 必须在包里：mihomo → libclash、meow → libclash-rs（AAR 依赖）。
-            #    缺了应用照样装得上、启动后代理不可用 —— 最典型的静默失败。
+            # ③ 核心 so 必须在包里。名字不是 AAR 的 artifact 名（libclash / libclash-rs），
+            #    是 AAR 里真正的 .so：mihomo 侧 libgojni.so（Go 核心）+ libmihomo.so（JNI 桥），
+            #    meow 侧 librsjni.so（Rust 核心）+ libmeow.so。缺了应用照样装得上、启动后代理
+            #    不可用 —— 最典型的静默失败。
             CHECK_ABI="$ABI"; [ "$ABI" = "universal" ] && CHECK_ABI="arm64-v8a"
-            SOS="$(unzip -l "$APK" | awk -v p="lib/${CHECK_ABI}/" '$4 ~ "^"p".*clash.*\\.so$" { print $4 }')"
-            [ -n "$SOS" ] || { echo "::error::$NAME 缺 lib/${CHECK_ABI}/ 下的核心 so（core=${CORE}）"; unzip -l "$APK" | grep "lib/${CHECK_ABI}/" || true; exit 1; }
             case "$CORE" in
-              mihomo) printf '%s' "$SOS" | grep -q "libclash\.so$" \
-                        || { echo "::error::$NAME 缺 libclash.so（core=mihomo）"; exit 1; } ;;
-              meow)   printf '%s' "$SOS" | grep -q "libclash-rs\.so$" \
-                        || { echo "::error::$NAME 缺 libclash-rs.so（core=meow）"; exit 1; } ;;
+              mihomo) NEED_SOS="libgojni.so libmihomo.so" ;;
+              meow)   NEED_SOS="librsjni.so libmeow.so" ;;
+              *)      echo "::error::未知 core=${CORE}"; exit 1 ;;
             esac
+            SOS="$(unzip -Z1 "$APK" "lib/${CHECK_ABI}/*.so" 2>/dev/null || true)"
+            for one in $NEED_SOS; do
+              printf '%s' "$SOS" | grep -qx "lib/${CHECK_ABI}/${one}" \
+                || { echo "::error::$NAME 缺 lib/${CHECK_ABI}/${one}（core=${CORE}）"; printf '%s\n' "$SOS"; exit 1; }
+            done
             echo "  ✅ 核心 so：$(printf '%s' "$SOS" | tr '\n' ' ')"
 
             # ④ 版本号与源码一致
