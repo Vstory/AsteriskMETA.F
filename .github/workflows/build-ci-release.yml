@@ -314,6 +314,8 @@ jobs:
           STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          # apksigner 的 conscrypt 要 loadLibrary：JDK 24+ 按 JEP 472 打 JNI 警告，将来默认 deny 会直接失败
+          JDK_JAVA_OPTIONS: --enable-native-access=ALL-UNNAMED
         run: |
           set -euo pipefail
           KS="$GITHUB_WORKSPACE/ci-signing.jks"
