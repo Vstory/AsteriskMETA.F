@@ -1,10 +1,10 @@
 # ══════════════════════════════════════════════════════════════════════════════
-# 手动出包：只有 workflow_dispatch 触发，每次运行发成一个**独立 tag 的预发布页**。
+# 出包：push（纯文档改动除外）与 workflow_dispatch 都触发，每次运行发成一个**独立 tag 的预发布页**。
 #   Tag 形如 v1.3.6-dev-r261220.1234.abcdef12 = 版本-r年月日.时分.短号，与 Mishka.F / Kelivo.F 同一口径。
 #
 #   本仓库是 fork（Vstory/AsteriskMETA.F）；上游自带的 release.yml 保留原样（未启用）。
 #   本文件是上游 release.yml 的改版：
-#     ① 触发只有 workflow_dispatch（手动）；去掉 push 触发与 Telegram 推送
+#     ① 触发 = push（paths-ignore 跳掉纯文档改动）+ workflow_dispatch 手动；去掉上游的 Telegram 推送
 #     ② 签名 secret 换成与其它项目统一的一组：KEY_BASE64 / SIGNING_KEY_ALIAS /
 #        SIGNING_STORE_PASSWORD / SIGNING_KEY_PASSWORD（见 tokens/Signing/）
 #     ③ action 一律钉完整 40 位 SHA，禁 @vN / @main
@@ -18,18 +18,25 @@
 #   uses 一律钉完整 40 位 SHA；升级前按规程核对「最新」与「安全」两件事 —— 构建绿不等于安全。
 #   当前定版：checkout v7.0.1 / setup-java v6.1.0 / cache v6.1.0 / upload-artifact v7.0.2
 # ══════════════════════════════════════════════════════════════════════════════
-name: Build · Release (Manual)
+name: Build · Release
 
-run-name: "Build · Release (Manual) · ${{ github.ref_name }}"
+run-name: "Build · Release · ${{ github.ref_name }}"
 
 on:
+  push:
+    # ⚠️ 必须显式写 branches：只写 paths-ignore 时**标签推送也会触发**（本流水线自己建的 tag 会反手再跑一遍）
+    branches: ['**']
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
   workflow_dispatch:
 
-# 并发：同一 ref 再次手动触发时取消旧构建（跨 ref 仍并行，靠 group 里的 ref 隔开）。
+# 并发：同一 ref 再次触发（push 或手动）时取消旧构建（跨 ref 仍并行，靠 group 里的 ref 隔开）。
 #   ⚠️ 取消只终止进程、**不负责收尾**：页面已建、资产没传完就被杀的 run 会在 releases 里
 #      留下空壳页 ⇒ 由后续 run 的第一个步骤「Sweep cancelled shells」清掉。
 concurrency:
-  group: release-manual-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
