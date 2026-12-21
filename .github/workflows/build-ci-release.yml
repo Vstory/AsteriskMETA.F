@@ -18,9 +18,9 @@
 #   uses 一律钉完整 40 位 SHA；升级前按规程核对「最新」与「安全」两件事 —— 构建绿不等于安全。
 #   当前定版：checkout v7.0.1 / setup-java v6.1.0 / cache v6.1.0 / upload-artifact v7.0.2
 # ══════════════════════════════════════════════════════════════════════════════
-name: Build · Release
+name: Build · CI · Release
 
-run-name: "Build · Release · ${{ github.ref_name }}"
+run-name: "Build · CI · Release · ${{ github.ref_name }}"
 
 on:
   push:
@@ -106,7 +106,7 @@ jobs:
           | while IFS=$'\t' read -r tag sha; do
               [[ "$tag" =~ $TAG_RE ]] || continue
               runs="$(gh api \
-                "repos/${REPO}/actions/workflows/release-manual.yml/runs?head_sha=${sha}&per_page=100" \
+                "repos/${REPO}/actions/workflows/build-ci-release.yml/runs?head_sha=${sha}&per_page=100" \
                 --jq '[.workflow_runs[] | .conclusion // "pending"] | join(",")')" \
                 || { echo "::warning::查询 ${sha} 的构建记录失败，跳过 ${tag}"; continue; }
               [ -n "$runs" ] || continue
@@ -133,7 +133,7 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          gh api "repos/${REPO}/actions/workflows/release-manual.yml/runs?status=cancelled&per_page=20" \
+          gh api "repos/${REPO}/actions/workflows/build-ci-release.yml/runs?status=cancelled&per_page=20" \
             --jq '.workflow_runs[].id' \
           | while read -r run_id; do
               ids="$(gh api "repos/${REPO}/actions/runs/${run_id}/artifacts" --jq '.artifacts[].id' 2>/dev/null || true)"

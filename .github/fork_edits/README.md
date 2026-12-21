@@ -1,7 +1,7 @@
 # fork_edits —— 构建期注入的 fork 显示身份
 
 上游 `Asterisk4Magisk/AsteriskMETA` 与 main 逐字一致，fork 定制只在构建期改写 CI 工作区：
-`.github/workflows/release-manual.yml` 在 Gradle 之前调用本目录脚本，源码一行都不落库。
+`.github/workflows/build-ci-release.yml` 在 Gradle 之前调用本目录脚本，源码一行都不落库。
 
 ```bash
 python3 .github/fork_edits/scripts/ci-fork-identity.py            # 改写工作区
