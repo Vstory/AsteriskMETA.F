@@ -46,7 +46,8 @@ permissions:
 env:
   # 版本号来源：versionName 是这里的常量（sed 取第一处 VERSION_NAME）
   VERSION_FILE: buildSrc/src/main/kotlin/BuildConfig.kt
-  JAVA_VERSION: '26'
+  # 跟上游 ci.yml / release.yml 对齐：Amazon Corretto 27
+  JAVA_VERSION: '27'
   # compileSdk 37 + minorApiLevel 2 ⇒ 平台包名必须带 minor（AGP 按这个名字去找目录）
   ANDROID_PLATFORM: android-37.2
   BUILD_TOOLS: 37.0.0
@@ -149,7 +150,7 @@ jobs:
       - name: Set up JDK
         uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
-          distribution: 'temurin'
+          distribution: 'corretto'
           java-version: ${{ env.JAVA_VERSION }}
 
       # Android SDK：项目钉的 platform / build-tools / NDK 常不在 runner 镜像里，显式装 + 断言。
