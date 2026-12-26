@@ -13,6 +13,7 @@ import features.tailscale.TailscalePing
 import features.tailscale.TailscaleStatus
 import java.io.IOException
 import kotlin.math.roundToLong
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -101,7 +102,7 @@ internal class MihomoTailscaleManager(
                 coroutineScope {
                     // An initialized stream may legitimately be silent indefinitely.
                     val handshake = launch(Dispatchers.Default) {
-                        delay(FirstStatusTimeoutMillis)
+                        delay(FirstStatusTimeoutMillis.milliseconds)
                         throw IOException("Missing initial Tailscale status")
                     }
                     try {
@@ -123,7 +124,7 @@ internal class MihomoTailscaleManager(
             if (unavailable) return@channelFlow
             send(TailscaleStatus(tag, "Unavailable"))
             if (consecutiveFailures >= 3) return@channelFlow
-            delay(StreamReconnectDelayMillis)
+            delay(StreamReconnectDelayMillis.milliseconds)
         }
     }.distinctUntilChanged()
 

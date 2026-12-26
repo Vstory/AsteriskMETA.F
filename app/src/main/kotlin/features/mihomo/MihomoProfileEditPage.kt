@@ -77,7 +77,6 @@ import app.DefaultMihomoProfileId
 import app.DefaultMihomoProfileUpdateInterval
 import app.LocalAppServices
 import app.LocalAppStateStore
-import app.LocalIsWideScreen
 import app.LocalNavigator
 import app.LocalUpdateAppState
 import app.MihomoProfileState
@@ -142,7 +141,6 @@ fun MihomoProfileEditPage(
 ) {
     val stateStore = LocalAppStateStore.current
     val appState by stateStore.collectAppState()
-    val isWideScreen = LocalIsWideScreen.current
     val navigator = LocalNavigator.current
     val updateAppState = LocalUpdateAppState.current
     val services = LocalAppServices.current
@@ -160,7 +158,7 @@ fun MihomoProfileEditPage(
     val editsContent = profileType == MihomoProfileType.File || editsUrlContent
     val title = when {
         editsUrlContent -> stringResource(R.string.mihomo_profile_edit_url_content)
-        isNew && profileType == MihomoProfileType.Url -> stringResource(R.string.mihomo_profile_add_url)
+        isNew && profileType == MihomoProfileType.Url -> stringResource(R.string.mihomo_profile_url)
         profileType == MihomoProfileType.Url -> stringResource(R.string.mihomo_profile_edit_url)
         else -> stringResource(R.string.mihomo_profile_edit_file)
     }
@@ -571,11 +569,7 @@ fun MihomoProfileEditPage(
                 )
             },
         ) { innerPadding ->
-            val contentPadding = pageContentPaddingWithCutout(
-                innerPadding = innerPadding,
-                outerPadding = padding,
-                isWideScreen = isWideScreen,
-            )
+            val contentPadding = pageContentPaddingWithCutout(innerPadding, padding)
 
             val profileEntries = remember(appState.mihomoProfiles) {
                 appState.mihomoProfiles.map { EditorListItem(it.id, it.name) }

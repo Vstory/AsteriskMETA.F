@@ -150,6 +150,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.milliseconds
 import ui.feedback.AndroidToastTipNotifier
 import ui.layout.LocalAdaptiveWindow
 import ui.layout.pageContentPaddingWithCutout
@@ -364,7 +365,7 @@ internal fun MihomoProxyContent(
         }
         delaySortSnapshot = latestProxies.value
         while (true) {
-            delay(MihomoDelaySortRefreshMillis)
+            delay(MihomoDelaySortRefreshMillis.milliseconds)
             delaySortSnapshot = latestProxies.value
         }
     }
@@ -1034,7 +1035,7 @@ private fun MihomoProxyGroupCard(
                 Text(
                     text = if (testing && testingTotal > 0) {
                         stringResource(
-                            R.string.mihomo_proxies_delay_testing_progress,
+                            R.string.common_progress_count,
                             testingCompleted.coerceAtMost(testingTotal),
                             testingTotal,
                         )

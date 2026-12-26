@@ -78,3 +78,12 @@ sealed interface Route : NavKey {
         val editContent: Boolean = false,
     ) : Route
 }
+
+internal val NavKey.isFullScreenEditor: Boolean
+    get() = when (this) {
+        is Route.ResourceCidrEdit,
+        is Route.MihomoOverrideScriptEdit,
+        Route.MihomoOverrideScriptUrlImport,
+        is Route.MihomoProfileEdit -> true
+        else -> false
+    }

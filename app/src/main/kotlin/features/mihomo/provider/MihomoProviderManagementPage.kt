@@ -45,13 +45,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.LocalAppServices
 import app.LocalAppStateStore
-import app.LocalIsWideScreen
 import app.LocalNavigator
 import app.R
 import app.collectAppState
@@ -76,7 +74,7 @@ import kotlinx.coroutines.withContext
 import ui.components.AsteriskScaffold
 import ui.components.AsteriskTopAppBar
 import ui.layout.DetailPaneTransition
-import ui.layout.LocalAdaptiveWindow
+import ui.layout.canShowTwoColumns
 import ui.layout.pageContentPaddingWithCutout
 import ui.layout.pageReadableWidth
 import ui.theme.AsteriskMotion
@@ -92,7 +90,6 @@ private sealed interface ProviderDetail {
 fun MihomoProviderManagementPage(
     padding: PaddingValues,
 ) {
-    val isWideScreen = LocalIsWideScreen.current
     val navigator = LocalNavigator.current
     val appState by LocalAppStateStore.current.collectAppState()
     val services = LocalAppServices.current
@@ -145,7 +142,7 @@ fun MihomoProviderManagementPage(
     var previewState by remember { mutableStateOf(MihomoProviderPreviewState()) }
     var previewType by remember { mutableStateOf<MihomoProviderType?>(null) }
     var selectedProxyName by rememberSaveable { mutableStateOf<String?>(null) }
-    val useDetailPane = LocalAdaptiveWindow.current.showTwoColumns && LocalDensity.current.fontScale <= 1.3f
+    val useDetailPane = canShowTwoColumns()
     val proxyProviders = providerStates[MihomoProviderType.Proxy]?.providers.orEmpty()
     val ruleProviders = providerStates[MihomoProviderType.Rule]?.providers.orEmpty()
     val proxyProviderNames = proxyProviders.map(MihomoProviderDeclaration::name)
@@ -486,11 +483,7 @@ fun MihomoProviderManagementPage(
             }
         },
     ) { innerPadding ->
-        val contentPadding = pageContentPaddingWithCutout(
-            innerPadding = innerPadding,
-            outerPadding = padding,
-            isWideScreen = isWideScreen,
-        )
+        val contentPadding = pageContentPaddingWithCutout(innerPadding, padding)
         val layoutDirection = LocalLayoutDirection.current
         val listPadding = if (useDetailPane) {
             PaddingValues(
