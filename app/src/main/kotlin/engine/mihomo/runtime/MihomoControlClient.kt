@@ -26,6 +26,7 @@ import engine.network.ProxyIpProbeResponse
 import engine.network.decodeDnsEvent
 import engine.proxy.RuntimeRouteRule
 import engine.vpn.AndroidMihomoRuntime
+import features.tailscale.TailscaleStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -113,7 +114,7 @@ internal class MihomoControlClient(
         request: ProxyIpProbeRequest,
         token: String,
     ): ProxyIpProbeResponse {
-        val [status, body] = proxyIpExchange(config, RuntimeJson.encodeToString(request), token)
+        val [status, body] = postAsterisk(config, "/asterisk/proxy-ip-probe", RuntimeJson.encodeToString(request), token)
         if (status != HttpURLConnection.HTTP_OK) {
             val code = runCatching {
                 RuntimeJson.parseToJsonElement(body).jsonObjectOrNull()?.stringValue("code")
@@ -125,19 +126,39 @@ internal class MihomoControlClient(
         return RuntimeJson.decodeFromString(body)
     }
 
-    private suspend fun proxyIpExchange(
+    suspend fun postTailscale(
         config: MihomoControlConfig,
+        token: String,
+        tag: String,
+        action: String,
+        peerId: String,
+    ): String {
+        val request = buildJsonObject {
+            put("name", tag)
+            put("action", action)
+            put("peerId", peerId)
+        }
+        // The core allows up to 15 seconds for a Tailscale control operation.
+        val [status, body] = postAsterisk(config, "/asterisk/tailscale", request.toString(), token, 17_000)
+        if (status != HttpURLConnection.HTTP_OK) throw IOException("Tailscale action HTTP $status")
+        return body
+    }
+
+    private suspend fun postAsterisk(
+        config: MihomoControlConfig,
+        path: String,
         body: String,
         token: String,
+        readTimeoutMillis: Int = 12_000,
     ): Pair<Int, String> = suspendCancellableCoroutine { continuation ->
         Dispatchers.IO.dispatch(continuation.context, Runnable {
             if (!continuation.isActive) return@Runnable
             continuation.resumeWith(runCatching {
                 val connection = openConnection(
                     config = config,
-                    path = "/asterisk/proxy-ip-probe",
+                    path = path,
                     method = "POST",
-                    readTimeoutMillis = 12_000,
+                    readTimeoutMillis = readTimeoutMillis,
                     direct = true,
                 )
                 continuation.invokeOnCancellation { connection.disconnect() }
@@ -738,24 +759,40 @@ internal class MihomoControlClient(
         }
     }
 
-    fun dnsEvents(config: MihomoControlConfig, token: String): Flow<DnsEventUpdate> = callbackFlow {
-        val connection = openConnection(config, "/asterisk/dns-events", readTimeoutMillis = 0, direct = true)
+    fun dnsEvents(config: MihomoControlConfig, token: String): Flow<DnsEventUpdate> =
+        asteriskEvents<DnsEventUpdate>(config, token, "/asterisk/dns-events", ::DnsEventsUnavailable, DnsEventUpdate.Ready) { line ->
+            decodeDnsEvent(line)?.let { DnsEventUpdate.Received(it) }
+        }
+
+    fun tailscaleEvents(config: MihomoControlConfig, token: String, tag: String): Flow<TailscaleStatus> =
+        asteriskEvents(config, token, "/asterisk/tailscale/events?name=${tag.urlEncode()}", {
+            IOException("Tailscale events unavailable")
+        }) { line -> decodeTailscaleStatus(line, tag) }
+
+    private fun <T : Any> asteriskEvents(
+        config: MihomoControlConfig,
+        token: String,
+        path: String,
+        unavailable: () -> IOException,
+        ready: T? = null,
+        decode: (String) -> T?,
+    ): Flow<T> = callbackFlow {
+        val connection = openConnection(config, path, readTimeoutMillis = 0, direct = true)
         connection.instanceFollowRedirects = false
         connection.setRequestProperty("X-Asterisk-Probe-Token", token)
         launch(Dispatchers.IO) {
             try {
                 val status = connection.responseCode
-                if (status == HttpURLConnection.HTTP_NOT_FOUND) throw DnsEventsUnavailable()
-                if (status != HttpURLConnection.HTTP_OK) throw IOException("DNS events HTTP $status")
+                if (status == HttpURLConnection.HTTP_NOT_FOUND) throw unavailable()
+                if (status != HttpURLConnection.HTTP_OK) throw IOException("Asterisk events HTTP $status")
                 if (connection.contentType?.substringBefore(';') != "application/x-ndjson") {
-                    throw DnsEventsUnavailable()
+                    throw unavailable()
                 }
-                send(DnsEventUpdate.Ready)
+                if (ready != null) send(ready)
                 connection.inputStream.bufferedReader().use { reader ->
                     while (currentCoroutineContext().isActive) {
                         val line = reader.readNextNonBlankLine() ?: break
-                        val event = decodeDnsEvent(line) ?: continue
-                        send(DnsEventUpdate.Received(event))
+                        send(decode(line) ?: continue)
                     }
                 }
             } catch (error: Exception) {
