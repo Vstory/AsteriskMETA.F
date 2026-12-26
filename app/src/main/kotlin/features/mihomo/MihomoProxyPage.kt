@@ -1034,7 +1034,7 @@ private fun MihomoProxyGroupCard(
                 Text(
                     text = if (testing && testingTotal > 0) {
                         stringResource(
-                            R.string.mihomo_proxies_delay_testing_progress,
+                            R.string.common_progress_count,
                             testingCompleted.coerceAtMost(testingTotal),
                             testingTotal,
                         )

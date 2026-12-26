@@ -57,7 +57,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -70,7 +69,6 @@ import app.DefaultMihomoProfileId
 import app.LocalAppServices
 import app.AppState
 import app.LocalAppStateStore
-import app.LocalIsWideScreen
 import app.LocalNavigator
 import app.LocalUpdateAppState
 import app.MihomoOverrideScriptState
@@ -109,7 +107,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ui.layout.DetailPaneTransition
-import ui.layout.LocalAdaptiveWindow
+import ui.layout.canShowTwoColumns
 import ui.layout.pageContentPaddingWithCutout
 import ui.layout.pageListPadding
 import ui.layout.pageReadableWidth
@@ -135,7 +133,6 @@ fun MihomoProfileListPage(
     onBack: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val isWideScreen = LocalIsWideScreen.current
     val navigationBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val floatingActionButtonBottomPadding = (
         padding.calculateBottomPadding() - navigationBarBottomPadding
@@ -724,11 +721,7 @@ fun MihomoProfileListPage(
             }
         },
     ) { innerPadding ->
-        val contentPadding = pageContentPaddingWithCutout(
-            innerPadding = innerPadding,
-            outerPadding = padding,
-            isWideScreen = isWideScreen,
-        )
+        val contentPadding = pageContentPaddingWithCutout(innerPadding, padding)
         val listPadding = pageListPadding(contentPadding, bottomExtra = 88.dp)
         val profiles = appState.mihomoProfiles
         val activeProfileId = appState.selectedMihomoProfileId
@@ -791,8 +784,7 @@ fun MihomoProfileListPage(
             )
         }
         BoxWithConstraints(modifier = Modifier.pageReadableWidth().fillMaxSize()) {
-            val useDetailPane = LocalAdaptiveWindow.current.showTwoColumns &&
-                maxWidth >= 760.dp && LocalDensity.current.fontScale <= 1.3f
+            val useDetailPane = maxWidth >= 760.dp && canShowTwoColumns()
             val detailProfile = activeProfile.takeIf { useDetailPane }
             val detailWidth = maxWidth - 320.dp
             val summaryMaxHeight = maxHeight / 3
@@ -1166,7 +1158,7 @@ private fun MihomoProfileImportDialog(
                 onClick = { onAction(MihomoProfileImportAction.File) },
             )
             MihomoImportOption(
-                title = stringResource(R.string.mihomo_profile_add_url),
+                title = stringResource(R.string.mihomo_profile_url),
                 summary = stringResource(R.string.mihomo_profile_add_url_summary),
                 icon = { Icon(imageVector = Icons.Rounded.Link, contentDescription = null) },
                 onClick = { onAction(MihomoProfileImportAction.Url) },

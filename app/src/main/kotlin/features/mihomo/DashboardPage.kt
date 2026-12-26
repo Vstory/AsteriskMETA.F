@@ -150,7 +150,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import ui.layout.LocalAdaptiveWindow
+import ui.layout.canShowTwoColumns
 import ui.components.AsteriskFocusSurface
 import ui.components.AsteriskPageCard
 import ui.components.AsteriskScaffold
@@ -313,11 +313,7 @@ fun MihomoDashboardPage(
             )
         },
     ) { innerPadding ->
-        val contentPadding = pageContentPaddingWithCutout(
-            innerPadding = innerPadding,
-            outerPadding = padding,
-            isWideScreen = isWideScreen,
-        )
+        val contentPadding = pageContentPaddingWithCutout(innerPadding, padding)
         val listPadding = pageListPadding(contentPadding)
 
         LazyColumn(
@@ -329,8 +325,7 @@ fun MihomoDashboardPage(
         ) {
             item("overview") {
                 BoxWithConstraints(HomeContentModifier) {
-                    val sideBySide = LocalAdaptiveWindow.current.showTwoColumns &&
-                        maxWidth >= 690.dp && LocalDensity.current.fontScale <= 1.3f
+                    val sideBySide = maxWidth >= 690.dp && canShowTwoColumns()
                     val stackActivityHeading = sideBySide && maxWidth < NetworkActivityInlineHeadingWidth
                     FlowRow(
                         modifier = Modifier.fillMaxWidth()
