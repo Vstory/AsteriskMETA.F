@@ -25,7 +25,10 @@ import engine.proxy.DiagnosticRedaction
 import engine.proxy.RuntimeRouteRule
 import engine.mihomo.selectedMihomoProfileOrNull
 import engine.mihomo.toMihomoAutoSwitchOptions
+import engine.mihomo.BundledCore
+import engine.mihomo.CoreCapabilitiesStore
 import engine.mihomo.MihomoControlConfig
+import engine.mihomo.MihomoCoreId
 import engine.mihomo.raw.loadSelectedRawConfig
 import engine.mihomo.raw.usesRawMihomoConfig
 import engine.proxy.ProxyEngineStartRequest
@@ -39,6 +42,7 @@ import features.resources.runtime.mihomoResourceFilePaths
 import features.resources.runtime.mihomoResourceFilesDir
 import features.resources.runtime.skipsBundledCoreConfigCheck
 import features.logs.AndroidAppLogger
+import features.tailscale.TailscaleManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -58,9 +62,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -396,12 +403,21 @@ internal class MihomoRuntimeRepository(
                         // Raw provider sync updates the active providers; configuration changes
                         // use the explicit restart path with their session controller overrides.
                         if (!appState.usesRawMihomoConfig()) {
-                            mutableState.update { it.copy(runtimeEpoch = it.runtimeEpoch + 1L) }
+                            val previousEpoch = synchronized(runtimeStateLock) {
+                                mutableState.getAndUpdate { it.copy(runtimeEpoch = it.runtimeEpoch + 1L) }.runtimeEpoch
+                            }
                             client.reloadProfile(
                                 config = control,
                                 profilePath = publishedProfileFile().absolutePath,
                                 reloadLocally = backend.useBridge(),
                             )
+                            // Provider sync reloads the same published profile. Its top-level names
+                            // are still valid, but the old controller subscriptions are not.
+                            mutableState.update { current ->
+                                if (current.runtimeEpoch == previousEpoch + 1L && current.proxySnapshotEpoch == previousEpoch) {
+                                    current.copy(proxySnapshotEpoch = current.runtimeEpoch)
+                                } else current
+                            }
                         }
                         client.updateHttpProxyProviders(control, backend.useBridge())
                     }
@@ -637,6 +653,16 @@ internal class MihomoRuntimeRepository(
     suspend fun usesBundledCore(runMode: Int): Boolean = withContext(Dispatchers.IO) {
         !appContext.skipsBundledCoreConfigCheck(runMode)
     }
+
+    val hasTailscale: Flow<Boolean> = state.tailscaleTags().map { it.isNotEmpty() }.distinctUntilChanged()
+
+    suspend fun supportsTailscale(runMode: Int): Boolean =
+        BundledCore.id == MihomoCoreId && usesBundledCore(runMode) && CoreCapabilitiesStore.supportsTailscale()
+
+    fun tailscaleManager(): TailscaleManager =
+        MihomoTailscaleManager(state, client, ::localAsteriskControl) {
+            readOrCreateProxyIpProbeToken(appContext.mihomoResourceFilesDir())
+        }
 
     suspend fun proxyEntryHosts(appState: AppState, node: MihomoProxyNodeId): List<String> =
         withContext(Dispatchers.IO) {
@@ -1191,6 +1217,7 @@ internal class MihomoRuntimeRepository(
             }
             if (coalesce && !includeProviderNodes && refreshedByAnotherRequest) return@withLock Result.success(Unit)
             val observedSelectionRevision = synchronized(runtimeStateLock) { proxySelectionAppliedRevision }
+            val snapshotEpoch = state.value.runtimeEpoch
 
             updateRuntimeStateIfCurrent(generation, configKey) { current ->
                 current.copy(proxiesRefreshing = true)
@@ -1216,7 +1243,7 @@ internal class MihomoRuntimeRepository(
                     snapshot.copy(ruleTarget = target)
                 }
                 val committed = synchronized(runtimeStateLock) {
-                    if (!isRuntimeRequestCurrentLocked(generation, configKey)) {
+                    if (!isRuntimeRequestCurrentLocked(generation, configKey) || state.value.runtimeEpoch != snapshotEpoch) {
                         false
                     } else {
                         val refreshedProxies = proxies.getOrNull()
@@ -1238,6 +1265,7 @@ internal class MihomoRuntimeRepository(
                                 control = control,
                                 configs = configs.getOrNull() ?: current.configs,
                                 proxies = reconciledProxies ?: current.proxies,
+                                proxySnapshotEpoch = if (refreshedProxies != null) snapshotEpoch else current.proxySnapshotEpoch,
                                 proxiesRefreshing = false,
                                 lastError = proxies.exceptionOrNull()?.message.orEmpty(),
                             )

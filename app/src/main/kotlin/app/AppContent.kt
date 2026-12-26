@@ -116,6 +116,7 @@ import features.proxy.app.ProxyAppListPage
 import features.resources.ResourceCidrEditorPage
 import features.resources.ResourceManagementPage
 import features.settings.SettingsPage
+import features.tailscale.TailscalePage
 import kotlinx.coroutines.launch
 import ui.components.AsteriskCompactNavigationBar
 import ui.components.AsteriskCompactNavigationTab
@@ -213,6 +214,9 @@ fun AppContent(
                         padding = padding,
                         mainDestinationState = mainDestinationState,
                     )
+                }
+                entry<Route.Tailscale> {
+                    TailscalePage(padding = padding)
                 }
                 entry<Route.About> {
                     AboutPage(padding = padding)

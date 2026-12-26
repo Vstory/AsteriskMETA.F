@@ -189,6 +189,8 @@ internal data class MihomoRuntimeState(
     val traffic: MihomoTrafficState = MihomoTrafficState(),
     val configs: MihomoConfigsState = MihomoConfigsState(),
     val proxies: MihomoProxiesState = MihomoProxiesState(),
+    // Other screens can retain cached proxies while the current runtime is still starting.
+    val proxySnapshotEpoch: Long? = null,
     val proxiesRefreshing: Boolean = false,
     val proxySelectionRevision: Long = 0L,
     val delayTestingTarget: MihomoDelayTarget? = null,
