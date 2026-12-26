@@ -30,14 +30,8 @@ def build_edits(label: str) -> list[tuple[str, str, str, int]]:
         # 桌面图标名，以及系统里所有引用 app_name 的显示（AndroidManifest 三处 android:label）
         (
             STRINGS_EN,
-            '<string name="app_name">AsteriskMETA</string>',
-            f'<string name="app_name">{label}</string>',
-            1,
-        ),
-        (
-            STRINGS_ZH,
-            '<string name="app_name">AsteriskMETA</string>',
-            f'<string name="app_name">{label}</string>',
+            '<string name="app_name" translatable="false">AsteriskMETA</string>',
+            f'<string name="app_name" translatable="false">{label}</string>',
             1,
         ),
         # 关于页入口文案。同一 section 内键按字母序排，about_fork_repository 排在 about_join_telegram 前
@@ -97,8 +91,7 @@ def build_edits(label: str) -> list[tuple[str, str, str, int]]:
 
 # 改写完成后必须一处不剩的上游字面量 —— 锚点漂移会让脚本「成功」却没改到，门禁再报就晚了。
 FORBIDDEN = {
-    STRINGS_EN: ['<string name="app_name">AsteriskMETA</string>'],
-    STRINGS_ZH: ['<string name="app_name">AsteriskMETA</string>'],
+    STRINGS_EN: ['<string name="app_name" translatable="false">AsteriskMETA</string>'],
     ABOUT: [
         "projectName = ProjectInfo.PROJECT_NAME",
         "contentDescription = ProjectInfo.PROJECT_NAME",
