@@ -1,6 +1,7 @@
 # ══════════════════════════════════════════════════════════════════════════════
 # 出包：push（纯文档改动除外）与 workflow_dispatch 都触发，每次运行发成一个**独立 tag 的预发布页**。
 #   Tag 形如 v1.3.6-dev-r261220.1234.abcdef12 = 版本-r年月日.时分.短号，与 Mishka.F / Kelivo.F 同一口径。
+#   fork 出包一律带 -dev：上游把 VERSION_NAME bump 成正式号（1.3.7）时自动补 -dev，不与上游正式版撞名。
 #
 #   本仓库是 fork（Vstory/AsteriskMETA.F）；上游自带的 release.yml 保留原样（未启用）。
 #   本文件是上游 release.yml 的改版：
@@ -244,6 +245,11 @@ jobs:
           VER="$(printf '%s' "$VER" | tr -d '[:space:]')"
           case "$VER" in
             ""|*[!A-Za-z0-9._-]*) echo "::error::版本名含非法字符：'$VER'"; exit 1 ;;
+          esac
+          # fork 出包一律带 -dev：上游把 VERSION_NAME bump 成正式号时也补上，不与上游正式版撞名
+          case "$VER" in
+            *-dev) ;;
+            *) VER="${VER}-dev" ;;
           esac
 
           case "$CORE" in
